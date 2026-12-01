@@ -243,7 +243,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.xl,
     borderRadius: BORDER_RADIUS.xl,
     width: '100%',
-    ...SHADOWS.neon,
+    ...SHADOWS.amber,
   },
   actionBtnText: {
     fontSize: FONT_SIZE.md,

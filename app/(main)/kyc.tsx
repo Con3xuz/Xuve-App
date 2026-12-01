@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -9,23 +9,27 @@ import {
   TextInput,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
+  KeyboardTypeOptions,
+  StyleProp,
+  ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../src/stores/authStore';
 import { Button } from '../../src/components/ui';
 import { COLORS, SPACING, FONT_SIZE, BORDER_RADIUS } from '../../src/constants/theme';
-import api from '../../src/api';
+import api from '../../src/lib/api';
+import { API_ROUTES } from '../../src/lib/api-contract';
+import { getSafeErrorMessage } from '../../src/utils/security';
 
 const ROLES = [
-  { id: 'user', label: 'Cliente', desc: 'Verificación de identidad', icon: 'person', color: '#14B8A6', steps: ['identity'], disabled: false },
-  { id: 'socio_conductor', label: 'Conductor', desc: 'Taxi, carro particular o mototaxi', icon: 'car', color: '#4DFF91', steps: ['personal', 'license', 'vehicle'], disabled: false },
-  { id: 'socio_repartidor', label: 'Repartidor', desc: 'En mantenimiento', icon: 'bicycle', color: '#3B82F6', steps: ['personal', 'license', 'vehicle'], disabled: true },
-  { id: 'socio_comercial', label: 'Comercial', desc: 'En mantenimiento', icon: 'storefront', color: '#EC4899', steps: ['personal', 'store'], disabled: true },
-  { id: 'medico', label: 'Médico', desc: 'En mantenimiento', icon: 'medical', color: '#14B8A6', steps: ['personal', 'medical_license'], disabled: true },
-  { id: 'rent_owner', label: 'Rent Owner', desc: 'En mantenimiento', icon: 'key', color: '#F59E0B', steps: ['personal', 'rent'], disabled: true },
+  { id: 'cliente', label: 'Cliente', desc: 'Verificacion de identidad', icon: 'person', color: '#14B8A6', steps: ['identity'] },
+  { id: 'conductor', label: 'Conductor', desc: 'Taxi o carro particular', icon: 'car', color: '#4DFF91', steps: ['personal', 'license', 'vehicle'] },
+  { id: 'repartidor', label: 'Repartidor', desc: 'Moto delivery o bicicleta', icon: 'bicycle', color: '#3B82F6', steps: ['personal', 'license', 'vehicle'] },
+  { id: 'comercio', label: 'Comercial', desc: 'Tienda, restaurante, farmacia', icon: 'storefront', color: '#EC4899', steps: ['personal', 'store'] },
+  { id: 'medico', label: 'Medico', desc: 'Profesional de la salud', icon: 'medical', color: '#14B8A6', steps: ['personal', 'medical_license'] },
+  { id: 'rent_owner', label: 'Rent Owner', desc: 'Propietario vehiculo alquiler', icon: 'key', color: '#F59E0B', steps: ['personal', 'rent'] },
 ];
 
 const STORE_CATS = [
@@ -45,9 +49,9 @@ const VEHICLE_TYPES_REPARTIDOR = [
 
 export default function KYCScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ requestedRole?: string }>();
   const { user } = useAuthStore();
-  const initialRole = (user?.role === 'socio_conductor' || user?.role === 'user') ? user.role : null;
-  const [selectedRole, setSelectedRole] = useState<string | null>(initialRole);
+  const [selectedRole, setSelectedRole] = useState<string | null>(user?.role || null);
   const [currentStep, setCurrentStep] = useState(0); // 0 = role selection
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({
@@ -65,15 +69,20 @@ export default function KYCScreen() {
   const steps = roleConfig?.steps || [];
   const totalSteps = steps.length + 1;
 
+  useEffect(() => {
+    if (selectedRole) return;
+    const requestedRole =
+      typeof params.requestedRole === 'string' ? params.requestedRole : null;
+    if (!requestedRole) return;
+
+    const exists = ROLES.some((role) => role.id === requestedRole);
+    if (!exists) return;
+
+    setSelectedRole(requestedRole);
+    setCurrentStep(1);
+  }, [params.requestedRole, selectedRole]);
+
   const handleRoleSelect = (roleId: string) => {
-    const target = ROLES.find(r => r.id === roleId);
-    if (target?.disabled) {
-      Alert.alert(
-        'Módulo en Mantenimiento',
-        `La verificación para ${target.label} está temporalmente en mantenimiento. Actualmente solo está disponible la verificación para Cliente y Conductor.`
-      );
-      return;
-    }
     setSelectedRole(roleId);
     setCurrentStep(1);
   };
@@ -91,10 +100,6 @@ export default function KYCScreen() {
   };
 
   const handleSubmit = async () => {
-    if (selectedRole !== 'user' && selectedRole !== 'socio_conductor') {
-      Alert.alert('Rol no disponible', 'Por el momento solo está disponible la verificación de Cliente o Conductor.');
-      return;
-    }
     setLoading(true);
     try {
       const kycData: any = {
@@ -168,12 +173,20 @@ export default function KYCScreen() {
         };
       }
 
-      await api.post('/kyc/submit', kycData);
+      await api.post(API_ROUTES.kyc.submit, kycData);
       Alert.alert('Solicitud Enviada', 'Tu solicitud KYC ha sido enviada. Sera revisada por un administrador.', [
         { text: 'OK', onPress: () => router.back() },
       ]);
     } catch (e: any) {
-      Alert.alert('Error', e.response?.data?.detail || 'Error al enviar solicitud');
+      Alert.alert(
+        'Error',
+        getSafeErrorMessage(e, 'Error al enviar solicitud', {
+          400: 'Revisa los datos y documentos antes de enviar la solicitud.',
+          409: 'Ya existe una solicitud KYC en proceso.',
+          413: 'Alguno de los documentos excede el tamaño permitido.',
+          422: 'Revisa los campos y documentos requeridos.',
+        })
+      );
     } finally {
       setLoading(false);
     }
@@ -185,40 +198,20 @@ export default function KYCScreen() {
     if (currentStep === 0) {
       return (
         <View style={styles.stepContent}>
-          <Text style={styles.stepTitle}>¿En qué quieres convertirte?</Text>
+          <Text style={styles.stepTitle}>En que quieres convertirte?</Text>
           <Text style={styles.stepDesc}>Selecciona el rol para verificar tu cuenta</Text>
-          {ROLES.map(role => {
-            const isDisabled = !!role.disabled;
-            return (
-              <TouchableOpacity
-                key={role.id}
-                disabled={isDisabled}
-                style={[
-                  styles.roleCard,
-                  selectedRole === role.id && { borderColor: role.color },
-                  isDisabled && styles.roleCardDisabled,
-                ]}
-                onPress={() => handleRoleSelect(role.id)}
-                activeOpacity={isDisabled ? 1 : 0.7}
-              >
-                <View style={[styles.roleIcon, { backgroundColor: role.color + (isDisabled ? '10' : '20') }]}>
-                  <Ionicons name={role.icon as any} size={24} color={isDisabled ? COLORS.textLight : role.color} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <View style={styles.roleHeaderRow}>
-                    <Text style={[styles.roleLabel, isDisabled && styles.roleLabelDisabled]}>{role.label}</Text>
-                    {isDisabled && (
-                      <View style={styles.maintenanceBadge}>
-                        <Text style={styles.maintenanceBadgeText}>Mantenimiento</Text>
-                      </View>
-                    )}
-                  </View>
-                  <Text style={[styles.roleDesc, isDisabled && { color: COLORS.warning }]}>{role.desc}</Text>
-                </View>
-                <Ionicons name="chevron-forward" size={20} color={isDisabled ? 'transparent' : COLORS.textLight} />
-              </TouchableOpacity>
-            );
-          })}
+          {ROLES.map(role => (
+            <TouchableOpacity key={role.id} style={[styles.roleCard, selectedRole === role.id && { borderColor: role.color }]} onPress={() => handleRoleSelect(role.id)}>
+              <View style={[styles.roleIcon, { backgroundColor: role.color + '20' }]}>
+                <Ionicons name={role.icon as any} size={24} color={role.color} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.roleLabel}>{role.label}</Text>
+                <Text style={styles.roleDesc}>{role.desc}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={COLORS.textLight} />
+            </TouchableOpacity>
+          ))}
         </View>
       );
     }
@@ -265,7 +258,7 @@ export default function KYCScreen() {
     }
 
     if (stepName === 'vehicle') {
-      const subtypes = selectedRole === 'socio_conductor' ? VEHICLE_TYPES_CONDUCTOR : VEHICLE_TYPES_REPARTIDOR;
+      const subtypes = selectedRole === 'conductor' ? VEHICLE_TYPES_CONDUCTOR : VEHICLE_TYPES_REPARTIDOR;
       return (
         <View style={styles.stepContent}>
           <Text style={styles.stepTitle}>Datos del Vehiculo</Text>
@@ -396,23 +389,17 @@ export default function KYCScreen() {
   );
 }
 
-function FormField({
-  label,
-  placeholder,
-  value,
-  onChange,
-  keyboard,
-  multiline,
-  style,
-}: {
+interface FormFieldProps {
   label: string;
-  placeholder?: string;
+  placeholder: string;
   value: string;
-  onChange: (v: string) => void;
-  keyboard?: any;
+  onChange: (value: string) => void;
+  keyboard?: KeyboardTypeOptions;
   multiline?: boolean;
-  style?: any;
-}) {
+  style?: StyleProp<ViewStyle>;
+}
+
+function FormField({ label, placeholder, value, onChange, keyboard, multiline, style }: FormFieldProps) {
   return (
     <View style={style}>
       <Text style={styles.fieldLabel}>{label}</Text>
@@ -452,30 +439,9 @@ const styles = StyleSheet.create({
   stepTitle: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: COLORS.text },
   stepDesc: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary, marginBottom: SPACING.sm },
   roleCard: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1.5, borderColor: COLORS.border },
-  roleCardDisabled: {
-    opacity: 0.55,
-    backgroundColor: 'rgba(255, 255, 255, 0.02)',
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-  },
-  roleHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs + 2 },
   roleIcon: { width: 48, height: 48, borderRadius: 24, justifyContent: 'center', alignItems: 'center' },
   roleLabel: { fontSize: FONT_SIZE.md, fontWeight: '600', color: COLORS.text },
-  roleLabelDisabled: { color: COLORS.textLight },
   roleDesc: { fontSize: FONT_SIZE.xs, color: COLORS.textSecondary },
-  maintenanceBadge: {
-    backgroundColor: COLORS.warning + '25',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: BORDER_RADIUS.sm,
-    borderWidth: 1,
-    borderColor: COLORS.warning + '40',
-  },
-  maintenanceBadgeText: {
-    fontSize: 9,
-    fontWeight: '700',
-    color: COLORS.warning,
-    letterSpacing: 0.5,
-  },
   fieldLabel: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary, marginBottom: 4 },
   input: { backgroundColor: 'rgba(0,0,0,0.4)', borderWidth: 1, borderColor: COLORS.border, borderRadius: BORDER_RADIUS.lg, padding: SPACING.md, fontSize: FONT_SIZE.md, color: COLORS.text, minHeight: 48 },
   formRow: { flexDirection: 'row', gap: SPACING.sm },

@@ -1,20 +1,33 @@
-import React, { Suspense, useEffect, useRef } from 'react';
-import { StyleSheet, View, Animated } from 'react-native';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { StyleSheet, View, Animated, Text, TouchableOpacity, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../src/stores/authStore';
-import { COLORS, SPACING, BORDER_RADIUS } from '../../src/constants/theme';
-import ClienteDashboard from '../../src/screens/ClienteDashboard';
-import MaintenanceView from '../../src/components/MaintenanceView';
+import { SPACING, BORDER_RADIUS, FONT_SIZE, type XuveColors } from '../../src/constants/theme';
+import { useTheme } from '../../src/context/ThemeContext';
 
-// --- Lazy imports: solo para roles especializados de socios/proveedores ---
+// --- Lazy imports: cada dashboard se carga SOLO cuando el rol lo requiere ---
+const ClienteDashboard    = React.lazy(() => import('../../src/screens/ClienteDashboard'));
 const ConductorDashboard  = React.lazy(() => import('../../src/screens/ConductorDashboard'));
 const RepartidorDashboard = React.lazy(() => import('../../src/screens/RepartidorDashboard'));
-const MedicoDashboard     = React.lazy(() => import('../../src/screens/MedicoDashboard'));
 const ComercialDashboard  = React.lazy(() => import('../../src/screens/ComercialDashboard'));
+const MedicoDashboard     = React.lazy(() => import('../../src/screens/MedicoDashboard'));
 const RentOwnerDashboard  = React.lazy(() => import('../../src/screens/RentOwnerDashboard'));
 
-// --- Skeleton animado on-brand (cyberpunk dark) ---
+// --- DEV: roles disponibles para previsualizar ---
+const DEV_ROLES = [
+  { id: 'cliente',    label: 'Cliente',    icon: 'person',     color: '#EE921A' },
+  { id: 'conductor',  label: 'Conductor',  icon: 'car',        color: '#EE921A' },
+  { id: 'repartidor', label: 'Repartidor', icon: 'bicycle',    color: '#2EA2E5' },
+  { id: 'comercio',   label: 'Negocio',    icon: 'storefront', color: '#8B5CF6' },
+  { id: 'medico',     label: 'Médico',     icon: 'medical',    color: '#2EA2E5' },
+  { id: 'rent_owner', label: 'Rent',       icon: 'key',        color: '#8E71D6' },
+] as const;
+
+// --- Skeleton animado on-brand ---
 function DashboardSkeleton() {
+  const { colors } = useTheme();
+  const sk = useMemo(() => makeSk(colors), [colors]);
   const opacity = useRef(new Animated.Value(0.3)).current;
 
   useEffect(() => {
@@ -30,7 +43,6 @@ function DashboardSkeleton() {
 
   return (
     <View style={sk.container}>
-      {/* Header: avatar + nombre/balance + 2 iconos */}
       <Animated.View style={[sk.header, { opacity }]}>
         <View style={sk.avatar} />
         <View style={sk.headerInfo}>
@@ -40,18 +52,12 @@ function DashboardSkeleton() {
         <View style={sk.iconBtn} />
         <View style={sk.iconBtn} />
       </Animated.View>
-
-      {/* Service tabs */}
       <Animated.View style={[sk.tabRow, { opacity }]}>
         {[68, 52, 72, 56, 60, 48].map((w, i) => (
           <View key={i} style={[sk.tab, { width: w }]} />
         ))}
       </Animated.View>
-
-      {/* Bloque de mapa */}
       <Animated.View style={[sk.mapBlock, { opacity }]} />
-
-      {/* 3 cards de contenido */}
       <Animated.View style={[sk.card, { opacity }]} />
       <Animated.View style={[sk.card, { opacity, width: '80%' }]} />
       <Animated.View style={[sk.card, { opacity, width: '65%' }]} />
@@ -59,50 +65,88 @@ function DashboardSkeleton() {
   );
 }
 
-// Flag para enfocar la app exclusivamente en el ecosistema Uber (viajes + conductores)
-const FOCUS_UBER_MODE = true;
+function UnsupportedRoleDashboard({ role }: { role: string }) {
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+
+  return (
+    <View style={styles.unsupportedContainer}>
+      <View style={styles.unsupportedIconWrap}>
+        <Ionicons name="construct-outline" size={48} color={colors.textLight} />
+      </View>
+      <Text style={styles.unsupportedTitle}>ROL NO SOPORTADO EN MVP</Text>
+      <Text style={styles.unsupportedSubtitle}>Rol detectado: {role || 'desconocido'}</Text>
+      <Text style={styles.unsupportedDescription}>
+        Este rol no tiene flujo operativo activo en la versión MVP actual.
+      </Text>
+    </View>
+  );
+}
 
 // --- Selector de dashboard por rol ---
 function RoleDashboard({ role }: { role: string }) {
-  if (FOCUS_UBER_MODE) {
-    if (role === 'socio_conductor') {
-      return <ConductorDashboard />;
-    }
-    if (role === 'socio_repartidor' || role === 'medico' || role === 'socio_comercial' || role === 'rent_owner') {
-      const roleTitles: Record<string, string> = {
-        socio_repartidor: 'Panel de Repartidor',
-        medico: 'Panel Médico',
-        socio_comercial: 'Panel Comercial',
-        rent_owner: 'Panel de Rent-a-Car',
-      };
-      return (
-        <MaintenanceView
-          moduleName={roleTitles[role] || 'Módulo Especializado'}
-          description="Este módulo se encuentra en pausa operativa mientras priorizamos el servicio de transporte y conductores Xuve."
-          showBackButton={false}
-        />
-      );
-    }
-    return <ClienteDashboard />;
-  }
-
   switch (role) {
-    case 'socio_conductor':  return <ConductorDashboard />;
-    case 'socio_repartidor': return <RepartidorDashboard />;
-    case 'medico':           return <MedicoDashboard />;
-    case 'socio_comercial':  return <ComercialDashboard />;
-    case 'rent_owner':       return <RentOwnerDashboard />;
-    default:                 return <ClienteDashboard />;  // user + admin
+    case 'conductor':  return <ConductorDashboard />;
+    case 'repartidor': return <RepartidorDashboard />;
+    case 'comercio':   return <ComercialDashboard />;
+    case 'medico':     return <MedicoDashboard />;
+    case 'rent_owner': return <RentOwnerDashboard />;
+    case 'cliente':
+    case 'admin':
+    case 'admin_ops':
+    case 'admin_kyc':
+      return <ClienteDashboard />;
+    default:
+      return <UnsupportedRoleDashboard role={role} />;
   }
 }
 
+// --- Barra DEV de previsualización de rol ---
+function DevRoleBar({ activeRole, onSelect }: { activeRole: string; onSelect: (role: string) => void }) {
+  const { colors } = useTheme();
+  const bar = useMemo(() => makeBar(colors), [colors]);
+
+  return (
+    <View style={bar.container}>
+      <Text style={bar.label}>DEV</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={bar.scroll}>
+        {DEV_ROLES.map((r) => {
+          const active = activeRole === r.id;
+          return (
+            <TouchableOpacity
+              key={r.id}
+              style={[bar.chip, active && { backgroundColor: r.color + '25', borderColor: r.color }]}
+              onPress={() => onSelect(r.id)}
+            >
+              <Ionicons name={r.icon as any} size={12} color={active ? r.color : colors.textLight} />
+              <Text style={[bar.chipText, active && { color: r.color }]}>{r.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
 export default function HomeScreen() {
-  const userRole = useAuthStore((s) => s.user?.role ?? 'user');
+  const userRole = useAuthStore((s) => s.user?.role ?? 'cliente');
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const [previewRole, setPreviewRole] = useState<string | null>(null);
+  const effectiveRole = previewRole ?? userRole;
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
+      {/* Barra DEV — se elimina automáticamente en builds de producción */}
+      {__DEV__ && (
+        <DevRoleBar
+          activeRole={effectiveRole}
+          onSelect={(role) => setPreviewRole(role === userRole ? null : role)}
+        />
+      )}
+
       <Suspense fallback={<DashboardSkeleton />}>
-        <RoleDashboard role={userRole} />
+        <RoleDashboard role={effectiveRole} />
       </Suspense>
     </SafeAreaView>
   );
@@ -110,17 +154,54 @@ export default function HomeScreen() {
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+function makeStyles(colors: XuveColors) { return StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: colors.background,
   },
-});
+  unsupportedContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.lg,
+    backgroundColor: colors.background,
+  },
+  unsupportedIconWrap: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginBottom: SPACING.lg,
+  },
+  unsupportedTitle: {
+    fontSize: FONT_SIZE.xl,
+    fontWeight: 'bold',
+    color: colors.text,
+    letterSpacing: 1,
+  },
+  unsupportedSubtitle: {
+    marginTop: SPACING.xs,
+    fontSize: FONT_SIZE.sm,
+    color: colors.primary,
+    fontWeight: '600',
+  },
+  unsupportedDescription: {
+    marginTop: SPACING.md,
+    textAlign: 'center',
+    fontSize: FONT_SIZE.md,
+    color: colors.textSecondary,
+    lineHeight: 22,
+  },
+}); }
 
-const sk = StyleSheet.create({
+function makeSk(colors: XuveColors) { return StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: colors.background,
     paddingHorizontal: SPACING.md,
     paddingTop: SPACING.md,
     gap: SPACING.md,
@@ -135,49 +216,55 @@ const sk = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: BORDER_RADIUS.full,
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
   },
-  headerInfo: {
-    flex: 1,
+  headerInfo: { flex: 1, gap: SPACING.xs },
+  nameLine: { height: 14, width: 130, borderRadius: BORDER_RADIUS.sm, backgroundColor: colors.surface },
+  balanceLine: { height: 11, width: 85, borderRadius: BORDER_RADIUS.sm, backgroundColor: colors.surfaceHighlight },
+  iconBtn: { width: 36, height: 36, borderRadius: BORDER_RADIUS.md, backgroundColor: colors.surface },
+  tabRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, paddingVertical: SPACING.xs },
+  tab: { height: 32, borderRadius: BORDER_RADIUS.full, backgroundColor: colors.surface },
+  mapBlock: { height: 190, borderRadius: BORDER_RADIUS.xl, backgroundColor: colors.surface },
+  card: { height: 72, borderRadius: BORDER_RADIUS.lg, backgroundColor: colors.surface },
+}); }
+
+function makeBar(colors: XuveColors) { return StyleSheet.create({
+  container: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.xs,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
     gap: SPACING.xs,
   },
-  nameLine: {
-    height: 14,
-    width: 130,
+  label: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: colors.textLight,
+    letterSpacing: 1,
+    paddingHorizontal: SPACING.xs,
+    paddingVertical: 2,
     borderRadius: BORDER_RADIUS.sm,
-    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
-  balanceLine: {
-    height: 11,
-    width: 85,
-    borderRadius: BORDER_RADIUS.sm,
-    backgroundColor: COLORS.surfaceHighlight,
-  },
-  iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: BORDER_RADIUS.md,
-    backgroundColor: COLORS.surface,
-  },
-  tabRow: {
+  scroll: { gap: SPACING.xs, paddingVertical: 2 },
+  chip: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: SPACING.sm,
-    paddingVertical: SPACING.xs,
-  },
-  tab: {
-    height: 32,
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 4,
     borderRadius: BORDER_RADIUS.full,
-    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceHighlight,
   },
-  mapBlock: {
-    height: 190,
-    borderRadius: BORDER_RADIUS.xl,
-    backgroundColor: COLORS.surface,
+  chipText: {
+    fontSize: FONT_SIZE.xs,
+    fontWeight: '600',
+    color: colors.textLight,
   },
-  card: {
-    height: 72,
-    borderRadius: BORDER_RADIUS.lg,
-    backgroundColor: COLORS.surface,
-  },
-});
+}); }

@@ -3,7 +3,8 @@
 // Tiene staleTime alto porque la tasa no cambia cada segundo.
 
 import { useQuery } from '@tanstack/react-query';
-import { exchangeRateApi } from '../../../api';
+import api from '../../../lib/api';
+import { API_ROUTES } from '../../../lib/api-contract';
 import type { ExchangeRate } from '../types';
 
 export const EXCHANGE_RATE_QUERY_KEY = ['exchange-rate'] as const;
@@ -21,7 +22,8 @@ export function useExchangeRate() {
   return useQuery<ExchangeRate, Error>({
     queryKey: EXCHANGE_RATE_QUERY_KEY,
     queryFn: async () => {
-      return exchangeRateApi.getExchangeRate<ExchangeRate>();
+      const { data } = await api.get<ExchangeRate>(API_ROUTES.wallet.exchangeRate);
+      return data;
     },
     staleTime: 1000 * 60 * 10,   // 10 min
     gcTime:    1000 * 60 * 30,   // 30 min

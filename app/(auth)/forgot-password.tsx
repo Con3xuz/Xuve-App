@@ -41,7 +41,12 @@ export default function ForgotPasswordScreen() {
       // Respuesta uniforme del backend: no revela si el email existe.
       setSent(true);
     } catch (e: any) {
-      Alert.alert('Error', e.message || 'No se pudo enviar el correo');
+      const msg = e.message || 'No se pudo enviar el correo';
+      if (Platform.OS === 'web') {
+        window.alert(msg);
+      } else {
+        Alert.alert('Error', msg);
+      }
     } finally {
       setLoading(false);
     }

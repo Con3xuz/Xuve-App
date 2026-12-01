@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -8,29 +8,30 @@ import {
   Platform,
   TouchableOpacity,
   Alert,
-  Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../src/stores/authStore';
 import { Button, Input } from '../../src/components/ui';
-import { COLORS, SPACING, FONT_SIZE, BORDER_RADIUS, XUVE_LOGO_URL } from '../../src/constants/theme';
+import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../../src/constants/theme';
+import { useTheme } from '../../src/context/ThemeContext';
 
 const ROLES = [
-  { id: 'user', label: 'Cliente', icon: 'person', desc: 'Solicita servicios', disabled: false },
-  { id: 'socio_conductor', label: 'Conductor', icon: 'car', desc: 'Conduce y gana', disabled: false },
-  { id: 'socio_repartidor', label: 'Repartidor', icon: 'bicycle', desc: 'En mantenimiento', disabled: true },
-  { id: 'socio_comercial', label: 'Comercio', icon: 'storefront', desc: 'En mantenimiento', disabled: true },
-  { id: 'medico', label: 'Médico', icon: 'medical', desc: 'En mantenimiento', disabled: true },
+  { id: 'cliente', label: 'Cliente', icon: 'person', desc: 'Solicita servicios' },
+  { id: 'conductor', label: 'Conductor', icon: 'car', desc: 'Conduce y gana' },
+  { id: 'repartidor', label: 'Repartidor', icon: 'bicycle', desc: 'Entrega pedidos' },
+  { id: 'comercio', label: 'Comercio', icon: 'storefront', desc: 'Vende productos' },
+  { id: 'medico', label: 'Médico', icon: 'medical', desc: 'Recetas digitales' },
 ];
 
 export default function RegisterScreen() {
   const router = useRouter();
   const { register } = useAuthStore();
-
-  const [step, setStep] = useState(1); // 1: social/role, 2: form
-  const [selectedRole, setSelectedRole] = useState('user');
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const [step, setStep] = useState(1); // 1: role, 2: form
+  const [selectedRole, setSelectedRole] = useState('cliente');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -38,22 +39,6 @@ export default function RegisterScreen() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-
-  const handleGoogleSignIn = () => {
-    Alert.alert(
-      'Google Sign-In',
-      'Se requiere configurar el Google Client ID para activar esta función.\n\nContacta al administrador para obtener las credenciales OAuth.',
-      [{ text: 'Entendido' }]
-    );
-  };
-
-  const handleAppleSignIn = () => {
-    Alert.alert(
-      'Apple Sign-In',
-      'Se requiere configurar el Apple Developer ID para activar esta función.\n\nDisponible solo en dispositivos iOS.',
-      [{ text: 'Entendido' }]
-    );
-  };
 
   const validate = () => {
     const newErrors: Record<string, string> = {};
@@ -63,21 +48,18 @@ export default function RegisterScreen() {
     } else if (!/\S+@\S+\.\S+/.test(email)) {
       newErrors.email = 'Correo inválido';
     }
-    if (!phone.trim()) newErrors.phone = 'El teléfono es requerido';
+    if (!phone.trim() || phone.trim().length < 7) {
+      newErrors.phone = 'Teléfono inválido (mínimo 7 dígitos)';
+    }
     if (!password) {
       newErrors.password = 'La contraseña es requerida';
-    } else if (password.length < 8) {
-      newErrors.password = 'Mínimo 6 caracteres';
+    } else if (password.length < 10) {
+      newErrors.password = 'Mínimo 10 caracteres';
+    } else if (!/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
+      newErrors.password = 'Debe incluir mayúscula, número y símbolo (ej. Xuve2026!)';
     }
     if (password !== confirmPassword) {
       newErrors.confirmPassword = 'Las contraseñas no coinciden';
-    }
-    const roleObj = ROLES.find(r => r.id === selectedRole);
-    if (!roleObj || roleObj.disabled) {
-      newErrors.role = 'Rol en mantenimiento';
-      Alert.alert('Módulo en Mantenimiento', 'La opción seleccionada está en mantenimiento. Por favor selecciona Cliente o Conductor.');
-      setErrors(newErrors);
-      return false;
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -87,21 +69,35 @@ export default function RegisterScreen() {
     if (!validate()) return;
     setLoading(true);
     try {
-      await register({
+      const result = await register({
         name: name.trim(),
         email: email.trim().toLowerCase(),
         phone: phone.trim(),
         password,
-        role: selectedRole,
       });
-      const { user } = useAuthStore.getState();
-      if (user?.kyc_status === 'pending') {
-        router.replace('/(main)/kyc');
+      if (Platform.OS === 'web') {
+        window.alert(`Registro recibido\n\n${result.message}`);
+        router.replace('/(auth)/login');
       } else {
-        router.replace('/(main)/home');
+        Alert.alert(
+          'Registro recibido',
+          result.message,
+          [
+            {
+              text: 'Ir a iniciar sesión',
+              onPress: () => router.replace('/(auth)/login'),
+            },
+          ],
+          { cancelable: false }
+        );
       }
     } catch (error: any) {
-      Alert.alert('Error', error.message || 'No se pudo registrar');
+      const msg = error.message || 'No se pudo registrar';
+      if (Platform.OS === 'web') {
+        window.alert(msg);
+      } else {
+        Alert.alert('Error', msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -109,80 +105,30 @@ export default function RegisterScreen() {
 
   const renderStep1 = () => (
     <View style={styles.stepContainer}>
-      {/* Social Sign-In */}
-      <View style={styles.socialSection}>
-        <Text style={styles.sectionTitle}>Registro rápido</Text>
-
-        {/* Google Button */}
-        <TouchableOpacity style={styles.googleButton} onPress={handleGoogleSignIn}>
-          <View style={styles.socialIconWrapper}>
-            <Text style={styles.googleG}>G</Text>
-          </View>
-          <Text style={styles.socialButtonText}>Continuar con Google</Text>
-        </TouchableOpacity>
-
-        {/* Apple Button */}
-        <TouchableOpacity style={styles.appleButton} onPress={handleAppleSignIn}>
-          <Ionicons name="logo-apple" size={22} color="#fff" />
-          <Text style={styles.appleButtonText}>Continuar con Apple</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Divider */}
-      <View style={styles.dividerRow}>
-        <View style={styles.dividerLine} />
-        <Text style={styles.dividerText}>o regístrate con email</Text>
-        <View style={styles.dividerLine} />
-      </View>
 
       {/* Role Selection */}
-      <Text style={styles.sectionTitle}>¿Cómo usarás Xuve?</Text>
+      <Text style={styles.sectionTitle}>Selecciona tu rol inicial</Text>
       <View style={styles.rolesGrid}>
-        {ROLES.map((role) => {
-          const isDisabled = !!role.disabled;
-          return (
-            <TouchableOpacity
-              key={role.id}
-              disabled={isDisabled}
-              style={[
-                styles.roleCard,
-                selectedRole === role.id && styles.roleCardActive,
-                isDisabled && styles.roleCardDisabled,
-              ]}
-              onPress={() => setSelectedRole(role.id)}
-              activeOpacity={isDisabled ? 1 : 0.7}
-            >
-              {isDisabled && (
-                <View style={styles.maintenanceBadge}>
-                  <Text style={styles.maintenanceBadgeText}>Mantenimiento</Text>
-                </View>
-              )}
-              <Ionicons
-                name={role.icon as any}
-                size={24}
-                color={
-                  isDisabled
-                    ? COLORS.textLight
-                    : selectedRole === role.id
-                    ? COLORS.primary
-                    : COLORS.textSecondary
-                }
-              />
-              <Text
-                style={[
-                  styles.roleLabel,
-                  selectedRole === role.id && styles.roleLabelActive,
-                  isDisabled && styles.roleLabelDisabled,
-                ]}
-              >
-                {role.label}
-              </Text>
-              <Text style={[styles.roleDesc, isDisabled && { color: COLORS.warning }]}>
-                {role.desc}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+        {ROLES.map((role) => (
+          <TouchableOpacity
+            key={role.id}
+            style={[
+              styles.roleCard,
+              selectedRole === role.id && styles.roleCardActive,
+            ]}
+            onPress={() => setSelectedRole(role.id)}
+          >
+            <Ionicons
+              name={role.icon as any}
+              size={24}
+              color={selectedRole === role.id ? colors.primary : colors.textSecondary}
+            />
+            <Text style={[styles.roleLabel, selectedRole === role.id && styles.roleLabelActive]}>
+              {role.label}
+            </Text>
+            <Text style={styles.roleDesc}>{role.desc}</Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
       <Button
@@ -197,7 +143,7 @@ export default function RegisterScreen() {
     <View style={styles.stepContainer}>
       {/* Back to step 1 */}
       <TouchableOpacity style={styles.backToStep} onPress={() => setStep(1)}>
-        <Ionicons name="arrow-back" size={20} color={COLORS.textSecondary} />
+        <Ionicons name="arrow-back" size={20} color={colors.textSecondary} />
         <Text style={styles.backText}>Cambiar rol</Text>
       </TouchableOpacity>
 
@@ -206,7 +152,7 @@ export default function RegisterScreen() {
         <Ionicons
           name={ROLES.find(r => r.id === selectedRole)?.icon as any}
           size={16}
-          color={COLORS.primary}
+          color={colors.primary}
         />
         <Text style={styles.selectedRoleText}>
           {ROLES.find(r => r.id === selectedRole)?.label}
@@ -244,7 +190,7 @@ export default function RegisterScreen() {
         />
         <Input
           label="Contraseña"
-          placeholder="Mínimo 6 caracteres"
+          placeholder="Mín. 10 caracteres (ej. Xuve2026!)"
           value={password}
           onChangeText={setPassword}
           secureTextEntry
@@ -273,7 +219,8 @@ export default function RegisterScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior="padding"
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}
         style={styles.keyboardView}
       >
         <ScrollView
@@ -283,7 +230,7 @@ export default function RegisterScreen() {
         >
           {/* Back */}
           <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={24} color={COLORS.textSecondary} />
+            <Ionicons name="arrow-back" size={24} color={colors.textSecondary} />
             <Text style={styles.backButtonText}>Volver</Text>
           </TouchableOpacity>
 
@@ -291,7 +238,7 @@ export default function RegisterScreen() {
           <View style={styles.header}>
             <Text style={styles.title}>CREAR CUENTA</Text>
             <Text style={styles.subtitle}>
-              {step === 1 ? 'Elige cómo quieres registrarte' : 'Completa tu información'}
+              {step === 1 ? 'Elige tu rol para comenzar' : 'Completa tu información'}
             </Text>
             {/* Step indicator */}
             <View style={styles.stepIndicator}>
@@ -316,137 +263,36 @@ export default function RegisterScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-  keyboardView: { flex: 1 },
-  scrollContent: { flexGrow: 1, padding: SPACING.lg },
-  backButton: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.md, height: 44 },
-  backButtonText: { fontSize: FONT_SIZE.md, color: COLORS.textSecondary },
-  header: { marginBottom: SPACING.lg },
-  title: { fontSize: FONT_SIZE.xxl, fontWeight: 'bold', color: COLORS.text, letterSpacing: 2 },
-  subtitle: { fontSize: FONT_SIZE.md, color: COLORS.textSecondary, marginTop: SPACING.xs },
-  stepIndicator: { flexDirection: 'row', alignItems: 'center', marginTop: SPACING.md, gap: 0 },
-  stepDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: COLORS.border },
-  stepDotActive: { backgroundColor: COLORS.primary },
-  stepLine: { flex: 1, height: 2, backgroundColor: COLORS.border, maxWidth: 80 },
-  stepLineActive: { backgroundColor: COLORS.primary },
-  stepContainer: {},
-
-  // Social
-  socialSection: { marginBottom: SPACING.lg },
-  sectionTitle: { fontSize: FONT_SIZE.lg, fontWeight: '600', color: COLORS.text, marginBottom: SPACING.md, letterSpacing: 0.5 },
-  googleButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: SPACING.md,
-    backgroundColor: '#fff',
-    borderRadius: BORDER_RADIUS.lg,
-    paddingVertical: SPACING.md,
-    marginBottom: SPACING.sm,
-    minHeight: 52,
-  },
-  socialIconWrapper: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  googleG: { fontSize: 18, fontWeight: 'bold', color: '#4285F4' },
-  socialButtonText: { fontSize: FONT_SIZE.lg, fontWeight: '600', color: '#333' },
-  appleButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: SPACING.md,
-    backgroundColor: '#000',
-    borderRadius: BORDER_RADIUS.lg,
-    paddingVertical: SPACING.md,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    minHeight: 52,
-  },
-  appleButtonText: { fontSize: FONT_SIZE.lg, fontWeight: '600', color: '#fff' },
-
-  // Divider
-  dividerRow: { flexDirection: 'row', alignItems: 'center', marginBottom: SPACING.lg },
-  dividerLine: { flex: 1, height: 1, backgroundColor: COLORS.border },
-  dividerText: { paddingHorizontal: SPACING.md, fontSize: FONT_SIZE.sm, color: COLORS.textLight },
-
-  // Roles
-  rolesGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginBottom: SPACING.lg },
-  roleCard: {
-    width: '48%',
-    flexGrow: 1,
-    flexBasis: '45%',
-    padding: SPACING.md,
-    borderRadius: BORDER_RADIUS.xl,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    gap: SPACING.xs,
-    position: 'relative',
-  },
-  roleCardActive: { borderColor: COLORS.primary, borderWidth: 2, backgroundColor: COLORS.primary + '10' },
-  roleCardDisabled: {
-    opacity: 0.55,
-    backgroundColor: 'rgba(255, 255, 255, 0.02)',
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-  },
-  roleLabel: { fontSize: FONT_SIZE.md, fontWeight: '600', color: COLORS.text },
-  roleLabelActive: { color: COLORS.primary },
-  roleLabelDisabled: { color: COLORS.textLight },
-  roleDesc: { fontSize: FONT_SIZE.xs, color: COLORS.textLight, textAlign: 'center' },
-  maintenanceBadge: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    backgroundColor: COLORS.warning + '25',
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: BORDER_RADIUS.sm,
-    borderWidth: 1,
-    borderColor: COLORS.warning + '40',
-  },
-  maintenanceBadgeText: {
-    fontSize: 8,
-    fontWeight: '700',
-    color: COLORS.warning,
-    letterSpacing: 0.5,
-  },
-  continueButton: { marginTop: SPACING.sm },
-
-  // Step 2
-  backToStep: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.md },
-  backText: { fontSize: FONT_SIZE.md, color: COLORS.textSecondary },
-  selectedRoleBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    alignSelf: 'flex-start',
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs + 2,
-    borderRadius: BORDER_RADIUS.full,
-    backgroundColor: COLORS.primary + '15',
-    borderWidth: 1,
-    borderColor: COLORS.primary + '30',
-    marginBottom: SPACING.md,
-  },
-  selectedRoleText: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: COLORS.primary },
-  formContainer: {
-    backgroundColor: COLORS.surface,
-    borderRadius: BORDER_RADIUS.xxl,
-    padding: SPACING.lg,
-    borderWidth: 1,
-    borderColor: COLORS.primary + '20',
-    marginBottom: SPACING.lg,
-  },
-  registerButton: { marginTop: SPACING.sm },
-
-  // Footer
-  footer: { flexDirection: 'row', justifyContent: 'center', gap: SPACING.xs, paddingBottom: SPACING.xl },
-  footerText: { fontSize: FONT_SIZE.md, color: COLORS.textSecondary },
-  linkText: { fontSize: FONT_SIZE.md, color: COLORS.primary, fontWeight: '600' },
-});
+function makeStyles(colors: XuveColors) { return StyleSheet.create({
+  container:         { flex: 1, backgroundColor: colors.background },
+  keyboardView:      { flex: 1 },
+  scrollContent:     { flexGrow: 1, padding: SPACING.lg },
+  backButton:        { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.md, height: 44 },
+  backButtonText:    { fontSize: FONT_SIZE.md, color: colors.textSecondary },
+  header:            { marginBottom: SPACING.lg },
+  title:             { fontSize: FONT_SIZE.xxl, fontWeight: 'bold', color: colors.text, letterSpacing: 2 },
+  subtitle:          { fontSize: FONT_SIZE.md, color: colors.textSecondary, marginTop: SPACING.xs },
+  stepIndicator:     { flexDirection: 'row', alignItems: 'center', marginTop: SPACING.md },
+  stepDot:           { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.border },
+  stepDotActive:     { backgroundColor: colors.primary },
+  stepLine:          { flex: 1, height: 2, backgroundColor: colors.border, maxWidth: 80 },
+  stepLineActive:    { backgroundColor: colors.primary },
+  stepContainer:     {},
+  sectionTitle:      { fontSize: FONT_SIZE.lg, fontWeight: '600', color: colors.text, marginBottom: SPACING.md, letterSpacing: 0.5 },
+  rolesGrid:         { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginBottom: SPACING.lg },
+  roleCard:          { width: '48%', flexGrow: 1, flexBasis: '45%', padding: SPACING.md, borderRadius: BORDER_RADIUS.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: SPACING.xs },
+  roleCardActive:    { borderColor: colors.primary, borderWidth: 2, backgroundColor: colors.primary + '10' },
+  roleLabel:         { fontSize: FONT_SIZE.md, fontWeight: '600', color: colors.text },
+  roleLabelActive:   { color: colors.primary },
+  roleDesc:          { fontSize: FONT_SIZE.xs, color: colors.textLight, textAlign: 'center' },
+  continueButton:    { marginTop: SPACING.sm },
+  backToStep:        { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.md },
+  backText:          { fontSize: FONT_SIZE.md, color: colors.textSecondary },
+  selectedRoleBadge: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, alignSelf: 'flex-start', paddingHorizontal: SPACING.md, paddingVertical: SPACING.xs + 2, borderRadius: BORDER_RADIUS.full, backgroundColor: colors.primary + '15', borderWidth: 1, borderColor: colors.primary + '30', marginBottom: SPACING.md },
+  selectedRoleText:  { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.primary },
+  formContainer:     { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, borderWidth: 1, borderColor: colors.primary + '20', marginBottom: SPACING.lg },
+  registerButton:    { marginTop: SPACING.sm },
+  footer:            { flexDirection: 'row', justifyContent: 'center', gap: SPACING.xs, paddingBottom: SPACING.xl },
+  footerText:        { fontSize: FONT_SIZE.md, color: colors.textSecondary },
+  linkText:          { fontSize: FONT_SIZE.md, color: colors.primary, fontWeight: '600' },
+}); }

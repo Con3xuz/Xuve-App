@@ -1,122 +1,93 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  RefreshControl,
-  Alert,
-  TextInput,
-  Modal,
+  View, Text, StyleSheet, ScrollView, TouchableOpacity,
+  RefreshControl, Alert, Switch,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../stores/authStore';
-import { Button } from '../components/ui';
-import { COLORS, SPACING, FONT_SIZE, BORDER_RADIUS } from '../constants/theme';
-import api from '../api';
-import MaintenanceView from '../components/MaintenanceView';
+import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../constants/theme';
+import { useTheme } from '../context/ThemeContext';
+import api from '../lib/api';
+import { API_ROUTES } from '../lib/api-contract';
+import { getSafeErrorMessage } from '../utils/security';
 
-const IS_MAINTENANCE = true;
-
-const TEAL = '#14B8A6';
+const TEAL = '#2EA2E5';
 
 export default function MedicoDashboard() {
-  if (IS_MAINTENANCE) {
-    return (
-      <MaintenanceView
-        moduleName="Panel Médico Xuve"
-        description="El módulo médico y de recetas digitales se encuentra en mantenimiento mientras nos enfocamos en el servicio de transporte."
-        showBackButton={false}
-      />
-    );
-  }
-
   const router = useRouter();
-  const { user } = useAuthStore();
-  const [prescriptions, setPrescriptions] = useState<any[]>([]);
-  const [stats, setStats] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { user, refreshUser } = useAuthStore();
+  const [isAvailable, setIsAvailable] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [pharmacies, setPharmacies] = useState<any[]>([]);
+  const [togglingAvailable, setTogglingAvailable] = useState(false);
+  const [pendingConsultations, setPendingConsultations] = useState<any[]>([]);
+  const [activeTab, setActiveTab] = useState<'consultas' | 'historial'>('consultas');
+  const [completedToday, setCompletedToday] = useState(0);
+  const todayEarnings = 0;
 
-  // Form state
-  const [rxForm, setRxForm] = useState({
-    patientName: '', patientPhone: '', patientCedula: '',
-    diagnosis: '', notes: '',
-    medications: [{ name: '', dosage: '', frequency: '', duration: '' }],
-    pharmacyId: '',
-  });
+  const availableBalance = (user?.wallet_balance || 0) - (user?.wallet_held || 0);
 
   const fetchData = async () => {
     try {
-      const [rxRes, statsRes, pharmacyRes] = await Promise.all([
-        api.get('/prescriptions/my-prescriptions').catch(() => ({ data: { prescriptions: [] } })),
-        api.get('/prescriptions/stats').catch(() => ({ data: null })),
-        api.get('/market/stores').catch(() => ({ data: { stores: [] } })),
-      ]);
-      setPrescriptions(rxRes.data.prescriptions || []);
-      setStats(statsRes.data);
-      const farmacias = (pharmacyRes.data.stores || pharmacyRes.data || []).filter(
-        (s: any) => s.category === 'farmacia' || s.name?.toLowerCase().includes('farmacia')
-      );
-      setPharmacies(farmacias);
+      const res = await api.get(API_ROUTES.services.driverPending);
+      const medical = (res.data || []).filter((s: any) => s.service_type === 'medico' || s.service_category === 'salud');
+      setPendingConsultations(medical);
     } catch {}
-    setLoading(false);
   };
 
   useEffect(() => { fetchData(); }, []);
 
-  const onRefresh = async () => { setRefreshing(true); await fetchData(); setRefreshing(false); };
-
-  const addMedication = () => {
-    setRxForm(prev => ({ ...prev, medications: [...prev.medications, { name: '', dosage: '', frequency: '', duration: '' }] }));
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await Promise.all([fetchData(), refreshUser()]);
+    setRefreshing(false);
   };
 
-  const updateMedication = (index: number, field: string, value: string) => {
-    const meds = [...rxForm.medications];
-    (meds[index] as any)[field] = value;
-    setRxForm(prev => ({ ...prev, medications: meds }));
-  };
-
-  const removeMedication = (index: number) => {
-    if (rxForm.medications.length <= 1) return;
-    setRxForm(prev => ({ ...prev, medications: prev.medications.filter((_, i) => i !== index) }));
-  };
-
-  const handleCreatePrescription = async () => {
-    if (!rxForm.patientName || !rxForm.medications[0]?.name) {
-      Alert.alert('Error', 'Nombre del paciente y al menos un medicamento son requeridos');
-      return;
-    }
+  const toggleAvailable = async () => {
+    setTogglingAvailable(true);
     try {
-      await api.post('/prescriptions', {
-        patient_name: rxForm.patientName,
-        patient_phone: rxForm.patientPhone,
-        patient_cedula: rxForm.patientCedula,
-        diagnosis: rxForm.diagnosis,
-        notes: rxForm.notes,
-        medications: rxForm.medications.filter(m => m.name),
-        pharmacy_id: rxForm.pharmacyId || undefined,
-      });
-      Alert.alert('Éxito', 'Receta creada y enviada');
-      setShowCreateModal(false);
-      setRxForm({ patientName: '', patientPhone: '', patientCedula: '', diagnosis: '', notes: '', medications: [{ name: '', dosage: '', frequency: '', duration: '' }], pharmacyId: '' });
+      if (!isAvailable) {
+        await api.post(API_ROUTES.services.providerAvailability, { is_available: true });
+        setIsAvailable(true);
+        Alert.alert('Disponible', '¡Estás recibiendo solicitudes de consulta!');
+      } else {
+        await api.post(API_ROUTES.services.providerAvailability, { is_available: false });
+        setIsAvailable(false);
+      }
+      await refreshUser();
+    } catch (e: any) {
+      Alert.alert('Error', getSafeErrorMessage(e, 'Error al cambiar estado', {
+        400: 'No se pudo actualizar tu disponibilidad.',
+        403: 'Tu cuenta no tiene permisos para esta acción.',
+        422: 'Revisa tu estado e inténtalo de nuevo.',
+      }));
+    } finally { setTogglingAvailable(false); }
+  };
+
+  const acceptConsultation = async (serviceId: string) => {
+    try {
+      await api.post(API_ROUTES.services.accept(serviceId));
+      Alert.alert('Aceptada', '¡Consulta aceptada!');
       fetchData();
     } catch (e: any) {
-      Alert.alert('Error', e.response?.data?.detail || 'Error al crear receta');
+      Alert.alert('Error', getSafeErrorMessage(e, 'Error al aceptar', {
+        400: 'No se pudo aceptar esta consulta.',
+        409: 'La consulta cambió de estado.',
+        422: 'La solicitud no es válida.',
+      }));
     }
   };
 
-  const statusColors: Record<string, { bg: string; text: string; label: string }> = {
-    created: { bg: '#3B82F620', text: '#3B82F6', label: 'Enviada' },
-    sent: { bg: '#F59E0B20', text: '#F59E0B', label: 'En farmacia' },
-    preparing: { bg: '#F9731620', text: '#F97316', label: 'Preparando' },
-    dispensed: { bg: COLORS.primary + '20', text: COLORS.primary, label: 'Despachada' },
-    cancelled: { bg: COLORS.accent + '20', text: COLORS.accent, label: 'Cancelada' },
+  const rejectConsultation = (serviceId: string) => {
+    setPendingConsultations((prev) => prev.filter((c) => c.service_id !== serviceId));
   };
+
+  const TABS = [
+    { id: 'consultas' as const, label: 'Consultas', icon: 'medical' },
+    { id: 'historial' as const, label: 'Historial', icon: 'time' },
+  ];
 
   return (
     <ScrollView
@@ -126,81 +97,127 @@ export default function MedicoDashboard() {
       showsVerticalScrollIndicator={false}
     >
       {/* Header */}
-      <View style={styles.headerRow}>
-        <View style={[styles.roleAvatar, { backgroundColor: TEAL + '20' }]}>
-          <Ionicons name="medical" size={24} color={TEAL} />
+      <View style={styles.statusHeader}>
+        <View style={styles.doctorInfo}>
+          <View style={styles.doctorAvatar}>
+            <Ionicons name="medical" size={24} color={TEAL} />
+          </View>
+          <View>
+            <Text style={styles.roleLabel}>MÉDICO / ESPECIALISTA</Text>
+            <Text style={styles.userName}>{user?.name}</Text>
+            <View style={styles.ratingRow}>
+              <Ionicons name="star" size={14} color="#F59E0B" />
+              <Text style={styles.ratingText}>{user?.avg_rating?.toFixed(1) || '5.0'}</Text>
+            </View>
+          </View>
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.roleLabel, { color: TEAL }]}>MÉDICO</Text>
-          <Text style={styles.userName}>{user?.name || 'Doctor'}</Text>
+        <View style={styles.availableToggle}>
+          <Text style={[styles.availableLabel, { color: isAvailable ? TEAL : colors.accent }]}>
+            {isAvailable ? 'DISPONIBLE' : 'NO DISPONIBLE'}
+          </Text>
+          <Switch
+            value={isAvailable}
+            onValueChange={toggleAvailable}
+            disabled={togglingAvailable}
+            trackColor={{ false: colors.border, true: TEAL + '40' }}
+            thumbColor={isAvailable ? TEAL : colors.textLight}
+          />
         </View>
       </View>
 
+      {/* Status card */}
+      <View style={[styles.statusCard, { borderColor: isAvailable ? TEAL + '40' : colors.border }]}>
+        <View style={[styles.statusDot, { backgroundColor: isAvailable ? TEAL : colors.accent }]} />
+        <Ionicons name="pulse" size={56} color={isAvailable ? TEAL + '60' : colors.textLight + '40'} />
+        <Text style={styles.statusText}>
+          {isAvailable ? 'Recibiendo solicitudes de consulta' : 'Actívate para recibir consultas'}
+        </Text>
+      </View>
+
       {/* Stats */}
-      {stats && (
-        <View style={styles.statsRow}>
-          {[
-            { label: 'Total', value: stats.total_prescriptions || 0, icon: 'document-text', color: '#3B82F6' },
-            { label: 'Hoy', value: stats.today || 0, icon: 'time', color: TEAL },
-            { label: 'Pendientes', value: stats.pending || 0, icon: 'send', color: '#F59E0B' },
-            { label: 'Despachadas', value: stats.dispensed || 0, icon: 'checkmark-circle', color: COLORS.primary },
-          ].map((s, i) => (
-            <View key={i} style={styles.statCard}>
-              <Ionicons name={s.icon as any} size={16} color={s.color} />
-              <Text style={styles.statValue}>{s.value}</Text>
-              <Text style={styles.statLabel}>{s.label}</Text>
-            </View>
-          ))}
+      <View style={styles.statsRow}>
+        <View style={styles.statCard}>
+          <Ionicons name="calendar" size={20} color={TEAL} />
+          <Text style={styles.statValue}>{completedToday}</Text>
+          <Text style={styles.statLabel}>Consultas hoy</Text>
         </View>
-      )}
-
-      {/* New Prescription Button */}
-      <TouchableOpacity style={[styles.createBtn, { backgroundColor: TEAL }]} onPress={() => setShowCreateModal(true)}>
-        <Ionicons name="add" size={20} color="#fff" />
-        <Text style={styles.createBtnText}>NUEVA RECETA MÉDICA</Text>
-      </TouchableOpacity>
-
-      {/* Prescriptions */}
-      <Text style={styles.sectionTitle}>RECETAS EMITIDAS</Text>
-      {prescriptions.length === 0 ? (
-        <View style={styles.emptyBox}>
-          <Ionicons name="clipboard-outline" size={48} color={COLORS.textLight} />
-          <Text style={styles.emptyText}>No has emitido recetas</Text>
-          <Text style={styles.emptySubtext}>Crea tu primera receta digital</Text>
+        <View style={styles.statCard}>
+          <Ionicons name="cash" size={20} color={colors.primary} />
+          <Text style={styles.statValue}>${todayEarnings.toFixed(2)}</Text>
+          <Text style={styles.statLabel}>Ganancias</Text>
         </View>
-      ) : (
-        prescriptions.map((rx: any) => {
-          const st = statusColors[rx.status] || statusColors.created;
-          return (
-            <View key={rx.prescription_id} style={styles.rxCard}>
-              <View style={styles.rxHeader}>
-                <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Ionicons name="person" size={14} color={TEAL} />
-                    <Text style={styles.rxPatient}>{rx.patient_name}</Text>
-                  </View>
-                  <Text style={styles.rxDiagnosis}>{rx.diagnosis}</Text>
-                </View>
-                <View style={[styles.rxStatusBadge, { backgroundColor: st.bg }]}>
-                  <Text style={[styles.rxStatusText, { color: st.text }]}>{st.label}</Text>
-                </View>
-              </View>
-              {rx.medications?.map((med: any, i: number) => (
-                <View key={i} style={styles.rxMed}>
-                  <Ionicons name="medical" size={12} color={TEAL} />
-                  <Text style={styles.rxMedName}>{med.name}</Text>
-                  <Text style={styles.rxMedInfo}>{[med.dosage, med.frequency].filter(Boolean).join(' - ')}</Text>
-                </View>
-              ))}
-              <Text style={styles.rxDate}>
-                {new Date(rx.created_at).toLocaleDateString('es-VE', { day: 'numeric', month: 'short', year: 'numeric' })}
+        <View style={styles.statCard}>
+          <Ionicons name="wallet" size={20} color={colors.secondary} />
+          <Text style={styles.statValue}>${availableBalance.toFixed(2)}</Text>
+          <Text style={styles.statLabel}>Balance</Text>
+        </View>
+      </View>
+
+      {/* Tabs */}
+      <View style={styles.tabsRow}>
+        {TABS.map(tab => (
+          <TouchableOpacity
+            key={tab.id}
+            style={[styles.tabBtn, activeTab === tab.id && { backgroundColor: TEAL, borderColor: TEAL }]}
+            onPress={() => setActiveTab(tab.id)}
+          >
+            <Ionicons name={tab.icon as any} size={16} color={activeTab === tab.id ? '#fff' : colors.textSecondary} />
+            <Text style={[styles.tabText, activeTab === tab.id && { color: '#fff' }]}>{tab.label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {/* Consultas tab */}
+      {activeTab === 'consultas' && (
+        <>
+          <Text style={styles.sectionTitle}>SOLICITUDES PENDIENTES</Text>
+          {pendingConsultations.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Ionicons name="medical-outline" size={40} color={colors.textLight} />
+              <Text style={styles.emptyText}>
+                {isAvailable ? 'Esperando solicitudes de consulta...' : 'Actívate para recibir consultas'}
               </Text>
             </View>
-          );
-        })
+          ) : (
+            pendingConsultations.map((consult: any) => (
+              <View key={consult.service_id} style={styles.consultCard}>
+                <View style={styles.consultPatient}>
+                  <View style={styles.patientAvatar}>
+                    <Ionicons name="person" size={20} color={TEAL} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.patientName}>{consult.client_name || 'Paciente'}</Text>
+                    <Text style={styles.consultType} numberOfLines={1}>
+                      {consult.service_type || 'Consulta general'}
+                    </Text>
+                    <Text style={styles.consultFare}>${(consult.fare ?? consult.estimated_fare ?? 0).toFixed(2)}</Text>
+                  </View>
+                </View>
+                <View style={styles.consultActions}>
+                  <TouchableOpacity style={styles.acceptBtn} onPress={() => acceptConsultation(consult.service_id)}>
+                    <Ionicons name="checkmark" size={20} color="#fff" />
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.rejectBtn} onPress={() => rejectConsultation(consult.service_id)}>
+                    <Ionicons name="close" size={20} color={colors.accent} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ))
+          )}
+        </>
       )}
 
-      {/* Create Prescription Modal */}
+      {/* Historial tab */}
+      {activeTab === 'historial' && (
+        <View style={styles.emptyBox}>
+          <Ionicons name="time-outline" size={40} color={colors.textLight} />
+          <Text style={styles.emptyText}>Sin consultas previas</Text>
+          <TouchableOpacity onPress={() => router.push('/(main)/service-history')}>
+            <Text style={[styles.linkText, { color: TEAL }]}>Ver historial completo</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* Quick Actions */}
       <Text style={styles.sectionTitle}>ACCIONES RAPIDAS</Text>
       <View style={styles.quickActionsRow}>
@@ -209,144 +226,56 @@ export default function MedicoDashboard() {
           <Text style={styles.quickActionText}>Historial</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.quickAction} onPress={() => router.push('/(main)/chat')}>
-          <Ionicons name="chatbubbles" size={20} color={COLORS.primary} />
+          <Ionicons name="chatbubbles" size={20} color={colors.primary} />
           <Text style={styles.quickActionText}>Chat</Text>
         </TouchableOpacity>
+        <TouchableOpacity style={styles.quickAction} onPress={() => router.push('/(main)/wallet')}>
+          <Ionicons name="wallet" size={20} color={colors.secondary} />
+          <Text style={styles.quickActionText}>Wallet</Text>
+        </TouchableOpacity>
       </View>
-
-      <Modal visible={showCreateModal} animationType="slide" transparent onRequestClose={() => setShowCreateModal(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <ScrollView showsVerticalScrollIndicator={false}>
-              <View style={styles.modalHeader}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.sm }}>
-                  <Ionicons name="medical" size={20} color={TEAL} />
-                  <Text style={styles.modalTitle}>Nueva Receta</Text>
-                </View>
-                <TouchableOpacity onPress={() => setShowCreateModal(false)}>
-                  <Ionicons name="close" size={24} color={COLORS.text} />
-                </TouchableOpacity>
-              </View>
-
-              <Text style={styles.formLabel}>Paciente *</Text>
-              <TextInput style={styles.formInput} placeholder="Nombre del paciente" placeholderTextColor={COLORS.textLight}
-                value={rxForm.patientName} onChangeText={(t) => setRxForm(p => ({ ...p, patientName: t }))} />
-
-              <View style={{ flexDirection: 'row', gap: SPACING.sm }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.formLabel}>Teléfono</Text>
-                  <TextInput style={styles.formInput} placeholder="0412..." placeholderTextColor={COLORS.textLight} keyboardType="phone-pad"
-                    value={rxForm.patientPhone} onChangeText={(t) => setRxForm(p => ({ ...p, patientPhone: t }))} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.formLabel}>Cédula</Text>
-                  <TextInput style={styles.formInput} placeholder="V-12345678" placeholderTextColor={COLORS.textLight}
-                    value={rxForm.patientCedula} onChangeText={(t) => setRxForm(p => ({ ...p, patientCedula: t }))} />
-                </View>
-              </View>
-
-              <Text style={styles.formLabel}>Diagnóstico</Text>
-              <TextInput style={styles.formInput} placeholder="Diagnóstico del paciente" placeholderTextColor={COLORS.textLight}
-                value={rxForm.diagnosis} onChangeText={(t) => setRxForm(p => ({ ...p, diagnosis: t }))} />
-
-              {/* Medications */}
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: SPACING.md }}>
-                <Text style={[styles.formLabel, { marginTop: 0, marginBottom: 0 }]}>Medicamentos *</Text>
-                <TouchableOpacity onPress={addMedication}>
-                  <Ionicons name="add-circle" size={28} color={TEAL} />
-                </TouchableOpacity>
-              </View>
-              {rxForm.medications.map((med, i) => (
-                <View key={i} style={styles.medCard}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ fontSize: FONT_SIZE.xs, color: TEAL, fontWeight: '600' }}>Medicamento {i + 1}</Text>
-                    {rxForm.medications.length > 1 && (
-                      <TouchableOpacity onPress={() => removeMedication(i)}>
-                        <Ionicons name="trash" size={16} color={COLORS.accent} />
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                  <TextInput style={styles.medInput} placeholder="Nombre del medicamento *" placeholderTextColor={COLORS.textLight}
-                    value={med.name} onChangeText={(t) => updateMedication(i, 'name', t)} />
-                  <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
-                    <TextInput style={[styles.medInput, { flex: 1 }]} placeholder="Dosis" placeholderTextColor={COLORS.textLight}
-                      value={med.dosage} onChangeText={(t) => updateMedication(i, 'dosage', t)} />
-                    <TextInput style={[styles.medInput, { flex: 1 }]} placeholder="Frecuencia" placeholderTextColor={COLORS.textLight}
-                      value={med.frequency} onChangeText={(t) => updateMedication(i, 'frequency', t)} />
-                  </View>
-                  <TextInput style={styles.medInput} placeholder="Duración (ej: 7 días)" placeholderTextColor={COLORS.textLight}
-                    value={med.duration} onChangeText={(t) => updateMedication(i, 'duration', t)} />
-                </View>
-              ))}
-
-              {pharmacies.length > 0 && (
-                <>
-                  <Text style={styles.formLabel}>Enviar a Farmacia</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: SPACING.sm }}>
-                    {pharmacies.map((ph: any) => (
-                      <TouchableOpacity key={ph.store_id}
-                        style={[styles.pharmacyChip, rxForm.pharmacyId === ph.store_id && { borderColor: TEAL, backgroundColor: TEAL + '15' }]}
-                        onPress={() => setRxForm(p => ({ ...p, pharmacyId: ph.store_id }))}>
-                        <Ionicons name="medical" size={14} color={rxForm.pharmacyId === ph.store_id ? TEAL : COLORS.textSecondary} />
-                        <Text style={[styles.pharmacyChipText, rxForm.pharmacyId === ph.store_id && { color: TEAL }]}>{ph.name || ph.store_name}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </>
-              )}
-
-              <Text style={styles.formLabel}>Notas adicionales</Text>
-              <TextInput style={[styles.formInput, { minHeight: 60, textAlignVertical: 'top' }]} placeholder="Indicaciones especiales..."
-                placeholderTextColor={COLORS.textLight} multiline
-                value={rxForm.notes} onChangeText={(t) => setRxForm(p => ({ ...p, notes: t }))} />
-
-              <Button title="CREAR RECETA" onPress={handleCreatePrescription} style={{ marginTop: SPACING.lg, marginBottom: SPACING.xxl, backgroundColor: TEAL }} />
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
     </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  scrollContent: { padding: SPACING.md, paddingBottom: 100 },
-  headerRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, marginBottom: SPACING.lg },
-  roleAvatar: { width: 48, height: 48, borderRadius: 24, justifyContent: 'center', alignItems: 'center' },
-  roleLabel: { fontSize: FONT_SIZE.xs, fontWeight: '700', letterSpacing: 2 },
-  userName: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: COLORS.text },
-  statsRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
-  statCard: { flex: 1, backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.sm + 2, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', gap: 2 },
-  statValue: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: COLORS.text },
-  statLabel: { fontSize: 10, color: COLORS.textLight },
-  createBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, paddingVertical: SPACING.md + 2, borderRadius: BORDER_RADIUS.xl, marginBottom: SPACING.lg },
-  createBtnText: { fontSize: FONT_SIZE.md, fontWeight: '700', color: '#fff', letterSpacing: 1 },
-  sectionTitle: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: COLORS.textSecondary, letterSpacing: 1, marginBottom: SPACING.md },
-  emptyBox: { backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border, padding: SPACING.xxl, alignItems: 'center', gap: SPACING.sm },
-  emptyText: { fontSize: FONT_SIZE.md, color: COLORS.text, fontWeight: '500' },
-  emptySubtext: { fontSize: FONT_SIZE.sm, color: COLORS.textLight },
-  rxCard: { backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border, padding: SPACING.md, marginBottom: SPACING.sm },
-  rxHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: SPACING.sm },
-  rxPatient: { fontSize: FONT_SIZE.md, fontWeight: '600', color: COLORS.text },
-  rxDiagnosis: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary, marginTop: 2 },
-  rxStatusBadge: { paddingHorizontal: SPACING.sm, paddingVertical: 2, borderRadius: BORDER_RADIUS.full },
-  rxStatusText: { fontSize: FONT_SIZE.xs, fontWeight: '600' },
-  rxMed: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, paddingVertical: SPACING.xs, paddingHorizontal: SPACING.sm, borderRadius: BORDER_RADIUS.md, backgroundColor: 'rgba(20,184,166,0.08)', marginBottom: 4 },
-  rxMedName: { fontSize: FONT_SIZE.sm, fontWeight: '500', color: COLORS.text },
-  rxMedInfo: { fontSize: FONT_SIZE.xs, color: COLORS.textLight },
-  rxDate: { fontSize: FONT_SIZE.xs, color: COLORS.textLight, marginTop: SPACING.sm },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'flex-end' },
-  modalContent: { backgroundColor: COLORS.surface, borderTopLeftRadius: BORDER_RADIUS.xxl, borderTopRightRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, maxHeight: '90%', borderWidth: 1, borderColor: COLORS.border },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.lg },
-  modalTitle: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: COLORS.text },
-  formLabel: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary, marginBottom: SPACING.xs, marginTop: SPACING.md },
-  formInput: { backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: 1, borderColor: COLORS.border, borderRadius: BORDER_RADIUS.lg, padding: SPACING.md, fontSize: FONT_SIZE.md, color: COLORS.text, minHeight: 48 },
-  medCard: { backgroundColor: 'rgba(0,0,0,0.3)', borderWidth: 1, borderColor: COLORS.border, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, marginTop: SPACING.sm, gap: SPACING.xs },
-  medInput: { backgroundColor: 'rgba(0,0,0,0.4)', borderWidth: 1, borderColor: COLORS.border, borderRadius: BORDER_RADIUS.md, padding: SPACING.sm, fontSize: FONT_SIZE.sm, color: COLORS.text, minHeight: 40 },
-  pharmacyChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: SPACING.md, paddingVertical: SPACING.sm, borderRadius: BORDER_RADIUS.full, borderWidth: 1, borderColor: COLORS.border, marginRight: SPACING.sm },
-  pharmacyChipText: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary },
-  quickActionsRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
-  quickAction: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border, paddingVertical: SPACING.md },
-  quickActionText: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: COLORS.textSecondary },
-});
+function makeStyles(colors: XuveColors) {
+  return StyleSheet.create({
+    container:        { flex: 1, backgroundColor: colors.background },
+    scrollContent:    { padding: SPACING.md, paddingBottom: 100 },
+    statusHeader:     { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: SPACING.md },
+    doctorInfo:       { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, flex: 1 },
+    doctorAvatar:     { width: 48, height: 48, borderRadius: 24, backgroundColor: TEAL + '20', justifyContent: 'center', alignItems: 'center' },
+    roleLabel:        { fontSize: FONT_SIZE.xs, color: TEAL, fontWeight: '700', letterSpacing: 2 },
+    userName:         { fontSize: FONT_SIZE.lg, fontWeight: 'bold', color: colors.text },
+    ratingRow:        { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
+    ratingText:       { fontSize: FONT_SIZE.sm, color: '#F59E0B' },
+    availableToggle:  { alignItems: 'center', gap: SPACING.xs },
+    availableLabel:   { fontSize: FONT_SIZE.xs, fontWeight: '700', letterSpacing: 1 },
+    statusCard:       { height: 160, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, borderWidth: 1, justifyContent: 'center', alignItems: 'center', marginBottom: SPACING.md, position: 'relative', gap: SPACING.sm },
+    statusDot:        { width: 12, height: 12, borderRadius: 6, position: 'absolute', top: SPACING.md, right: SPACING.md },
+    statusText:       { fontSize: FONT_SIZE.sm, color: colors.textSecondary },
+    statsRow:         { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
+    statCard:         { flex: 1, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: SPACING.xs },
+    statValue:        { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
+    statLabel:        { fontSize: FONT_SIZE.xs, color: colors.textLight },
+    tabsRow:          { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
+    tabBtn:           { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: SPACING.sm + 2, borderRadius: BORDER_RADIUS.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+    tabText:          { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary },
+    sectionTitle:     { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.textSecondary, letterSpacing: 1, marginBottom: SPACING.md },
+    emptyBox:         { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.xl, alignItems: 'center', gap: SPACING.sm },
+    emptyText:        { fontSize: FONT_SIZE.md, color: colors.textLight, textAlign: 'center' },
+    linkText:         { fontSize: FONT_SIZE.sm, fontWeight: '600', marginTop: SPACING.xs },
+    consultCard:      { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.md, marginBottom: SPACING.sm, gap: SPACING.md },
+    consultPatient:   { flex: 1, flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+    patientAvatar:    { width: 40, height: 40, borderRadius: 20, backgroundColor: TEAL + '15', justifyContent: 'center', alignItems: 'center' },
+    patientName:      { fontSize: FONT_SIZE.md, fontWeight: '600', color: colors.text },
+    consultType:      { fontSize: FONT_SIZE.sm, color: colors.textSecondary, marginTop: 2 },
+    consultFare:      { fontSize: FONT_SIZE.md, fontWeight: 'bold', color: TEAL, marginTop: 2 },
+    consultActions:   { gap: SPACING.sm },
+    acceptBtn:        { width: 40, height: 40, borderRadius: 20, backgroundColor: TEAL, justifyContent: 'center', alignItems: 'center' },
+    rejectBtn:        { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.accent + '20', borderWidth: 1, borderColor: colors.accent, justifyContent: 'center', alignItems: 'center' },
+    quickActionsRow:  { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
+    quickAction:      { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, paddingVertical: SPACING.md },
+    quickActionText:  { fontSize: FONT_SIZE.xs, fontWeight: '600', color: colors.textSecondary },
+  });
+}

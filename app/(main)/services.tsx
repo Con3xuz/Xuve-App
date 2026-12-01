@@ -1,79 +1,54 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  RefreshControl,
-  Modal,
-  ActivityIndicator,
+  View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useAuthStore } from '../../src/stores/authStore';
-import { Card } from '../../src/components/ui';
-import { COLORS, SPACING, FONT_SIZE, BORDER_RADIUS } from '../../src/constants/theme';
-import api from '../../src/api';
+import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../../src/constants/theme';
+import { useTheme } from '../../src/context/ThemeContext';
+import api from '../../src/lib/api';
+import { API_ROUTES, type CanonicalServiceStatus } from '../../src/lib/api-contract';
 
 interface Service {
   service_id: string;
   service_type: string;
-  status: string;
-  pickup_address: string;
-  dropoff_address: string;
-  fare: number;
+  status: CanonicalServiceStatus;
+  pickup_address?: string;
+  dropoff_address?: string;
+  pickup_lat: number;
+  pickup_lng: number;
+  dropoff_lat: number;
+  dropoff_lng: number;
+  fare?: number;
+  estimated_fare?: number;
   created_at: string;
-  vehicle_type?: string;
-  payment_method?: string;
-  notes?: string;
-  driver_name?: string;
-  driver_phone?: string;
-  driver_id?: string;
-  distance_km?: number;
-  duration_min?: number;
 }
 
 const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
-  pending: { label: 'Pendiente', color: COLORS.warning },
-  accepted: { label: 'Aceptado', color: COLORS.info },
-  in_progress: { label: 'En progreso', color: COLORS.secondary },
-  completed: { label: 'Completado', color: COLORS.success },
-  cancelled: { label: 'Cancelado', color: COLORS.error },
+  solicitado: { label: 'Solicitado', color: '#EE921A' },
+  asignado:   { label: 'Asignado',   color: '#2EA2E5' },
+  en_curso:   { label: 'En curso',   color: '#8E71D6' },
+  finalizado: { label: 'Completado', color: '#4AB074' },
+  cancelado:  { label: 'Cancelado',  color: '#F36356' },
 };
 
 export default function ServicesScreen() {
   const router = useRouter();
-  const { user } = useAuthStore();
-  const [activeServices, setActiveServices] = useState<Service[]>([]);
-  const [historyServices, setHistoryServices] = useState<Service[]>([]);
-  const [activeTab, setActiveTab] = useState<'active' | 'history'>('active');
-  const [refreshing, setRefreshing] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [selectedService, setSelectedService] = useState<Service | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
 
-  const handleOpenService = async (service: Service) => {
-    setSelectedService(service);
-    setLoadingDetail(true);
-    try {
-      const res = await api.get(`/services/${service.service_id}`);
-      if (res.data) {
-        setSelectedService((prev) => ({ ...(prev || service), ...res.data }));
-      }
-    } catch {
-      // Mantiene los datos básicos ya cargados si el detalle falla
-    } finally {
-      setLoadingDetail(false);
-    }
-  };
+  const [activeServices, setActiveServices]   = useState<Service[]>([]);
+  const [historyServices, setHistoryServices] = useState<Service[]>([]);
+  const [activeTab, setActiveTab]             = useState<'active' | 'history'>('active');
+  const [refreshing, setRefreshing]           = useState(false);
+  const [loading, setLoading]                 = useState(true);
 
   const fetchServices = async () => {
     try {
       const [activeRes, historyRes] = await Promise.all([
-        api.get('/services/active'),
-        api.get('/services/history'),
+        api.get(API_ROUTES.services.active),
+        api.get(API_ROUTES.services.history),
       ]);
       setActiveServices(activeRes.data || []);
       setHistoryServices(historyRes.data || []);
@@ -95,18 +70,13 @@ export default function ServicesScreen() {
   const services = activeTab === 'active' ? activeServices : historyServices;
 
   const renderServiceCard = (service: Service) => {
-    const statusConfig = STATUS_CONFIG[service.status] || STATUS_CONFIG.pending;
+    const statusConfig = STATUS_CONFIG[service.status] || STATUS_CONFIG.solicitado;
     return (
-      <TouchableOpacity
-        key={service.service_id}
-        style={styles.serviceCard}
-        activeOpacity={0.8}
-        onPress={() => handleOpenService(service)}
-      >
+      <View key={service.service_id} style={styles.serviceCard}>
         <View style={styles.serviceHeader}>
           <View style={styles.serviceTypeRow}>
-            <Ionicons name={service.service_type === 'taxi' ? 'car' : 'bicycle'} size={18} color={COLORS.primary} />
-            <Text style={styles.serviceType}>{service.service_type === 'taxi' ? 'Taxi' : 'Delivery'}</Text>
+            <Ionicons name={service.service_type === 'delivery' ? 'bag-handle' : 'car'} size={18} color={colors.primary} />
+            <Text style={styles.serviceType}>{service.service_type === 'delivery' ? 'Delivery' : 'Viaje'}</Text>
           </View>
           <View style={[styles.statusBadge, { backgroundColor: statusConfig.color + '20' }]}>
             <Text style={[styles.statusText, { color: statusConfig.color }]}>{statusConfig.label}</Text>
@@ -114,25 +84,28 @@ export default function ServicesScreen() {
         </View>
         <View style={styles.addressContainer}>
           <View style={styles.addressRow}>
-            <View style={[styles.dot, { backgroundColor: COLORS.primary }]} />
-            <Text style={styles.addressText} numberOfLines={1}>{service.pickup_address || 'Origen'}</Text>
+            <View style={[styles.dot, { backgroundColor: colors.primary }]} />
+            <Text style={styles.addressText} numberOfLines={1}>
+              {service.pickup_address || `${(service.pickup_lat ?? 0).toFixed(4)}, ${(service.pickup_lng ?? 0).toFixed(4)}`}
+            </Text>
           </View>
           <View style={styles.addressLine} />
           <View style={styles.addressRow}>
-            <View style={[styles.dot, { backgroundColor: COLORS.accent }]} />
-            <Text style={styles.addressText} numberOfLines={1}>{service.dropoff_address || 'Destino'}</Text>
+            <View style={[styles.dot, { backgroundColor: colors.accent }]} />
+            <Text style={styles.addressText} numberOfLines={1}>
+              {service.dropoff_address || `${(service.dropoff_lat ?? 0).toFixed(4)}, ${(service.dropoff_lng ?? 0).toFixed(4)}`}
+            </Text>
           </View>
         </View>
         <View style={styles.serviceFooter}>
           <Text style={styles.serviceDate}>
             {new Date(service.created_at).toLocaleDateString('es-VE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
           </Text>
-          <View style={styles.footerRight}>
-            {service.fare > 0 && <Text style={styles.serviceFare}>${service.fare.toFixed(2)}</Text>}
-            <Ionicons name="chevron-forward" size={16} color={COLORS.textSecondary} />
-          </View>
+          {(service.fare ?? service.estimated_fare ?? 0) > 0 && (
+            <Text style={styles.serviceFare}>${(service.fare ?? service.estimated_fare ?? 0).toFixed(2)}</Text>
+          )}
         </View>
-      </TouchableOpacity>
+      </View>
     );
   };
 
@@ -152,14 +125,14 @@ export default function ServicesScreen() {
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={COLORS.primary} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
         showsVerticalScrollIndicator={false}
       >
         {loading ? (
           <View style={styles.emptyContainer}><Text style={styles.emptyText}>Cargando...</Text></View>
         ) : services.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Ionicons name="car-outline" size={64} color={COLORS.textLight} />
+            <Ionicons name="car-outline" size={64} color={colors.textLight} />
             <Text style={styles.emptyText}>{activeTab === 'active' ? 'No tienes servicios activos' : 'No hay historial de servicios'}</Text>
             <Text style={styles.emptySubtext}>{activeTab === 'active' ? 'Solicita un taxi o delivery desde el inicio' : 'Tus viajes completados aparecerán aquí'}</Text>
           </View>
@@ -168,189 +141,49 @@ export default function ServicesScreen() {
         )}
       </ScrollView>
 
-      {/* Floating Action Button */}
-      <TouchableOpacity 
-        style={styles.fab}
-        onPress={() => router.push('/request-service')}
-      >
-        <Ionicons name="add" size={24} color={COLORS.textOnPrimary} />
+      <TouchableOpacity style={styles.fab} onPress={() => router.push('/(main)/request-service')}>
+        <Ionicons name="add" size={24} color={colors.textOnPrimary} />
       </TouchableOpacity>
-
-      {/* Modal de Detalles del Servicio */}
-      <Modal
-        visible={!!selectedService}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSelectedService(null)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>DETALLE DEL SERVICIO</Text>
-              <TouchableOpacity onPress={() => setSelectedService(null)} style={styles.modalCloseBtn}>
-                <Ionicons name="close" size={22} color={COLORS.text} />
-              </TouchableOpacity>
-            </View>
-
-            {selectedService && (() => {
-              const st = STATUS_CONFIG[selectedService.status] || STATUS_CONFIG.pending;
-              const isActive = ['pending', 'searching', 'accepted', 'arrived', 'in_progress'].includes(selectedService.status);
-              return (
-                <ScrollView showsVerticalScrollIndicator={false}>
-                  <View style={styles.modalTopRow}>
-                    <View style={styles.serviceTypeRow}>
-                      <Ionicons
-                        name={selectedService.service_type === 'taxi' ? 'car' : 'bicycle'}
-                        size={20}
-                        color={COLORS.primary}
-                      />
-                      <Text style={styles.modalServiceType}>
-                        {selectedService.vehicle_type || (selectedService.service_type === 'taxi' ? 'Viaje / Taxi' : 'Delivery')}
-                      </Text>
-                    </View>
-                    <View style={[styles.statusBadge, { backgroundColor: st.color + '20' }]}>
-                      <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
-                    </View>
-                  </View>
-
-                  {loadingDetail && (
-                    <ActivityIndicator size="small" color={COLORS.primary} style={{ marginVertical: SPACING.sm }} />
-                  )}
-
-                  <View style={styles.modalSection}>
-                    <Text style={styles.modalLabel}>RECORRIDO</Text>
-                    <View style={styles.addressRow}>
-                      <View style={[styles.dot, { backgroundColor: COLORS.primary }]} />
-                      <Text style={styles.modalAddressText}>{selectedService.pickup_address || 'Origen'}</Text>
-                    </View>
-                    <View style={[styles.addressLine, { marginVertical: 4 }]} />
-                    <View style={styles.addressRow}>
-                      <View style={[styles.dot, { backgroundColor: COLORS.accent }]} />
-                      <Text style={styles.modalAddressText}>{selectedService.dropoff_address || 'Destino'}</Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.modalSection}>
-                    <Text style={styles.modalLabel}>INFORMACIÓN</Text>
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailKey}>ID</Text>
-                      <Text style={styles.detailVal}>{selectedService.service_id}</Text>
-                    </View>
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailKey}>Fecha</Text>
-                      <Text style={styles.detailVal}>
-                        {new Date(selectedService.created_at).toLocaleString('es-VE')}
-                      </Text>
-                    </View>
-                    {selectedService.fare > 0 && (
-                      <View style={styles.detailRow}>
-                        <Text style={styles.detailKey}>Tarifa</Text>
-                        <Text style={[styles.detailVal, { color: COLORS.primary, fontWeight: 'bold' }]}>
-                          ${Number(selectedService.fare).toFixed(2)}
-                        </Text>
-                      </View>
-                    )}
-                    {selectedService.payment_method && (
-                      <View style={styles.detailRow}>
-                        <Text style={styles.detailKey}>Pago</Text>
-                        <Text style={styles.detailVal}>{selectedService.payment_method}</Text>
-                      </View>
-                    )}
-                    {selectedService.driver_name && (
-                      <View style={styles.detailRow}>
-                        <Text style={styles.detailKey}>Conductor</Text>
-                        <Text style={styles.detailVal}>{selectedService.driver_name}</Text>
-                      </View>
-                    )}
-                    {selectedService.notes ? (
-                      <View style={styles.detailRow}>
-                        <Text style={styles.detailKey}>Notas</Text>
-                        <Text style={styles.detailVal}>{selectedService.notes}</Text>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  {isActive && (
-                    <TouchableOpacity
-                      style={styles.trackButton}
-                      onPress={() => {
-                        const id = selectedService.service_id;
-                        setSelectedService(null);
-                        router.push({ pathname: '/(main)/active-ride', params: { serviceId: id } });
-                      }}
-                    >
-                      <Ionicons name="navigate" size={18} color={COLORS.textOnPrimary} />
-                      <Text style={styles.trackButtonText}>SEGUIR VIAJE EN VIVO</Text>
-                    </TouchableOpacity>
-                  )}
-                </ScrollView>
-              );
-            })()}
-          </View>
-        </View>
-      </Modal>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-  headerSection: { padding: SPACING.md, paddingBottom: 0 },
-  title: { fontSize: FONT_SIZE.xxl, fontWeight: 'bold', color: COLORS.text, letterSpacing: 2 },
-  tabContainer: { flexDirection: 'row', padding: SPACING.md, gap: SPACING.sm },
-  tab: { flex: 1, paddingVertical: SPACING.sm + 2, alignItems: 'center', borderRadius: BORDER_RADIUS.lg, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border },
-  tabActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  tabText: { fontSize: FONT_SIZE.md, color: COLORS.textSecondary, fontWeight: '600' },
-  tabTextActive: { color: COLORS.textOnPrimary },
-  scrollView: { flex: 1 },
-  scrollContent: { padding: SPACING.md, paddingBottom: 100 },
-  serviceCard: { backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: COLORS.border, marginBottom: SPACING.md },
-  serviceHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.md },
-  serviceTypeRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
-  serviceType: { fontSize: FONT_SIZE.lg, fontWeight: '600', color: COLORS.text },
-  statusBadge: { paddingHorizontal: SPACING.sm, paddingVertical: SPACING.xs, borderRadius: BORDER_RADIUS.full },
-  statusText: { fontSize: FONT_SIZE.xs, fontWeight: '600' },
-  addressContainer: { marginBottom: SPACING.md },
-  addressRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  addressLine: { width: 2, height: 16, backgroundColor: COLORS.border, marginLeft: 4, marginVertical: 2 },
-  addressText: { flex: 1, fontSize: FONT_SIZE.md, color: COLORS.text },
-  serviceFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: SPACING.md, borderTopWidth: 1, borderTopColor: COLORS.border },
-  footerRight: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs },
-  serviceDate: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary },
-  serviceFare: { fontSize: FONT_SIZE.lg, fontWeight: 'bold', color: COLORS.primary },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'flex-end' },
-  modalCard: { backgroundColor: COLORS.surface, borderTopLeftRadius: BORDER_RADIUS.xl, borderTopRightRadius: BORDER_RADIUS.xl, padding: SPACING.lg, maxHeight: '80%', borderTopWidth: 1, borderColor: COLORS.border },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.md },
-  modalTitle: { fontSize: FONT_SIZE.md, fontWeight: 'bold', color: COLORS.primary, letterSpacing: 1.5 },
-  modalCloseBtn: { padding: 4 },
-  modalTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.md },
-  modalServiceType: { fontSize: FONT_SIZE.lg, fontWeight: '700', color: COLORS.text },
-  modalSection: { backgroundColor: 'rgba(0,0,0,0.25)', borderRadius: BORDER_RADIUS.lg, padding: SPACING.md, marginBottom: SPACING.md, borderWidth: 1, borderColor: COLORS.border },
-  modalLabel: { fontSize: FONT_SIZE.xs, fontWeight: '700', color: COLORS.textSecondary, letterSpacing: 1, marginBottom: SPACING.sm },
-  modalAddressText: { flex: 1, fontSize: FONT_SIZE.md, color: COLORS.text },
-  detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: COLORS.border + '30' },
-  detailKey: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary },
-  detailVal: { fontSize: FONT_SIZE.sm, color: COLORS.text, maxWidth: '65%', textAlign: 'right' },
-  trackButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: COLORS.primary, paddingVertical: SPACING.md, borderRadius: BORDER_RADIUS.lg, marginTop: SPACING.xs },
-  trackButtonText: { fontSize: FONT_SIZE.md, fontWeight: 'bold', color: COLORS.textOnPrimary, letterSpacing: 1 },
-  emptyContainer: { alignItems: 'center', justifyContent: 'center', paddingVertical: SPACING.xxl * 2 },
-  emptyText: { fontSize: FONT_SIZE.lg, color: COLORS.textSecondary, marginTop: SPACING.md },
-  emptySubtext: { fontSize: FONT_SIZE.sm, color: COLORS.textLight, marginTop: SPACING.xs, textAlign: 'center' },
-  fab: {
-    position: 'absolute',
-    bottom: 80,
-    right: SPACING.lg,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: COLORS.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-  },
-});
+function makeStyles(colors: XuveColors) {
+  return StyleSheet.create({
+    container:     { flex: 1, backgroundColor: colors.background },
+    headerSection: { padding: SPACING.md, paddingBottom: 0, backgroundColor: colors.background },
+    title:         { fontSize: FONT_SIZE.xxl, fontWeight: 'bold', color: colors.text, letterSpacing: 2 },
+    tabContainer:  { flexDirection: 'row', padding: SPACING.md, gap: SPACING.sm, backgroundColor: colors.background },
+    tab:           { flex: 1, paddingVertical: SPACING.sm + 2, alignItems: 'center', borderRadius: BORDER_RADIUS.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+    tabActive:     { backgroundColor: colors.primary, borderColor: colors.primary },
+    tabText:       { fontSize: FONT_SIZE.md, color: colors.textSecondary, fontWeight: '600' },
+    tabTextActive: { color: colors.textOnPrimary },
+    scrollView:    { flex: 1, backgroundColor: colors.background },
+    scrollContent: { padding: SPACING.md, paddingBottom: 100, backgroundColor: colors.background },
+    serviceCard:   { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: colors.border, marginBottom: SPACING.md },
+    serviceHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.md },
+    serviceTypeRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+    serviceType:   { fontSize: FONT_SIZE.lg, fontWeight: '600', color: colors.text },
+    statusBadge:   { paddingHorizontal: SPACING.sm, paddingVertical: SPACING.xs, borderRadius: BORDER_RADIUS.full },
+    statusText:    { fontSize: FONT_SIZE.xs, fontWeight: '600' },
+    addressContainer: { marginBottom: SPACING.md },
+    addressRow:    { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+    dot:           { width: 10, height: 10, borderRadius: 5 },
+    addressLine:   { width: 2, height: 16, backgroundColor: colors.border, marginLeft: 4, marginVertical: 2 },
+    addressText:   { flex: 1, fontSize: FONT_SIZE.md, color: colors.text },
+    serviceFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: SPACING.md, borderTopWidth: 1, borderTopColor: colors.border },
+    serviceDate:   { fontSize: FONT_SIZE.sm, color: colors.textSecondary },
+    serviceFare:   { fontSize: FONT_SIZE.lg, fontWeight: 'bold', color: colors.primary },
+    emptyContainer: { alignItems: 'center', justifyContent: 'center', paddingVertical: SPACING.xxl * 2 },
+    emptyText:     { fontSize: FONT_SIZE.lg, color: colors.textSecondary, marginTop: SPACING.md },
+    emptySubtext:  { fontSize: FONT_SIZE.sm, color: colors.textLight, marginTop: SPACING.xs, textAlign: 'center' },
+    fab: {
+      position: 'absolute', bottom: 80, right: SPACING.lg,
+      width: 56, height: 56, borderRadius: 28,
+      backgroundColor: colors.primary,
+      alignItems: 'center', justifyContent: 'center',
+      elevation: 8, shadowColor: colors.primary,
+      shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.4, shadowRadius: 8,
+    },
+  });
+}

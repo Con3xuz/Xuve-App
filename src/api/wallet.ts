@@ -1,33 +1,32 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-// Rutas del backend bajo /api/wallet  (generado desde las rutas de Xuve-Api/routes)
-import api from './client';
-
-type Id = string | number;
-type Query = Record<string, string | number | boolean | undefined | null>;
+import { apiClient, API_ROUTES } from './client';
 
 export const walletApi = {
-  /** GET /api/wallet/balance */
-  getWalletBalance: async <T = any>(params?: Query): Promise<T> =>
-    (await api.get<T>('/wallet/balance', { params })).data,
-  /** POST /api/wallet/hold */
-  createWalletHold: async <T = any>(body?: unknown, params?: Query): Promise<T> =>
-    (await api.post<T>('/wallet/hold', body, { params })).data,
-  /** POST /api/wallet/hold/{hold_id}/charge */
-  chargeWalletHold: async <T = any>(holdId: Id, body?: unknown, params?: Query): Promise<T> =>
-    (await api.post<T>(`/wallet/hold/${holdId}/charge`, body, { params })).data,
-  /** POST /api/wallet/hold/{hold_id}/release */
-  releaseWalletHold: async <T = any>(holdId: Id, body?: unknown, params?: Query): Promise<T> =>
-    (await api.post<T>(`/wallet/hold/${holdId}/release`, body, { params })).data,
-  /** GET /api/wallet/holds */
-  getWalletHolds: async <T = any>(params?: Query): Promise<T> =>
-    (await api.get<T>('/wallet/holds', { params })).data,
-  /** POST /api/wallet/recharge */
-  rechargeWallet: async <T = any>(body?: unknown, params?: Query): Promise<T> =>
-    (await api.post<T>('/wallet/recharge', body, { params })).data,
-  /** GET /api/wallet/transactions */
-  getTransactions: async <T = any>(params?: Query): Promise<T> =>
-    (await api.get<T>('/wallet/transactions', { params })).data,
-  /** POST /api/wallet/withdraw */
-  withdrawWallet: async <T = any>(body?: unknown, params?: Query): Promise<T> =>
-    (await api.post<T>('/wallet/withdraw', body, { params })).data,
+  getBalance: async <T = unknown>(): Promise<T> => {
+    const { data } = await apiClient.get<T>(API_ROUTES.wallet.balance);
+    return data;
+  },
+
+  getTransactions: async <T = unknown>(params?: Record<string, unknown>): Promise<T> => {
+    const { data } = await apiClient.get<T>(API_ROUTES.wallet.transactions, { params });
+    return data;
+  },
+
+  requestRecharge: async <T = unknown>(payload: Record<string, unknown>): Promise<T> => {
+    const { data } = await apiClient.post<T>(API_ROUTES.wallet.recharge, payload);
+    return data;
+  },
+
+  requestWithdraw: async <T = unknown>(
+    payload: Record<string, unknown>,
+    mfaToken?: string,
+  ): Promise<T> => {
+    const headers = mfaToken ? { 'X-MFA-Token': mfaToken } : undefined;
+    const { data } = await apiClient.post<T>(API_ROUTES.wallet.withdraw, payload, { headers });
+    return data;
+  },
+
+  getExchangeRate: async <T = unknown>(): Promise<T> => {
+    const { data } = await apiClient.get<T>(API_ROUTES.wallet.exchangeRate);
+    return data;
+  },
 };

@@ -1,167 +1,129 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  FlatList,
-  TextInput,
-  TouchableOpacity,
-  KeyboardAvoidingView,
-  Platform,
-  Alert,
+  View, Text, StyleSheet, FlatList, TextInput,
+  TouchableOpacity, KeyboardAvoidingView, Platform, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../stores/authStore';
-import { COLORS, SPACING, FONT_SIZE, BORDER_RADIUS } from '../constants/theme';
-import api from '../api';
+import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../constants/theme';
+import { useTheme } from '../context/ThemeContext';
+import api from '../lib/api';
+import { API_ROUTES } from '../lib/api-contract';
 
 interface Message {
-  message_id: string;
-  service_id: string;
-  sender_id: string;
-  sender_name: string;
-  content: string;
-  message_type: string;
-  created_at: string;
+  message_id: string; service_id: string; sender_id: string;
+  sender_name: string; content: string; message_type: string; created_at: string;
 }
 
 export default function ChatScreen() {
-  const router = useRouter();
-  const params = useLocalSearchParams();
-  const serviceId = params.serviceId as string;
-  const serviceType = (params.serviceType as string) || '';
-  const providerId = (params.providerId as string) || undefined;
+  const router  = useRouter();
+  const params  = useLocalSearchParams();
+  const { colors } = useTheme();
+  const styles  = useMemo(() => makeStyles(colors), [colors]);
   const { user } = useAuthStore();
 
-  const [messages, setMessages] = useState<Message[]>([]);
+  const serviceId   = params.serviceId  as string;
+  const serviceType = (params.serviceType as string) || '';
+  const providerId  = (params.providerId as string) || undefined;
+
+  const [messages, setMessages]             = useState<Message[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
-  const [newMessage, setNewMessage] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [lastMessageAt, setLastMessageAt]   = useState<string | null>(null);
+  const [newMessage, setNewMessage]         = useState('');
+  const [loading, setLoading]               = useState(false);
+  const [errorMessage, setErrorMessage]     = useState<string | null>(null);
   const flatListRef = useRef<FlatList>(null);
 
-  const createServiceConversation = async () => {
-    if (!serviceId || !serviceType || !providerId) {
-      throw new Error('No es posible crear conversación sin serviceType y providerId');
-    }
-
-    const response = await api.post('/chat/service', {
-      service_type: serviceType,
-      service_id: serviceId,
-      other_user_id: providerId,
+  const createServiceConversation = useCallback(async () => {
+    if (!serviceId || !serviceType || !providerId) throw new Error('Faltan parámetros para crear conversación');
+    const response = await api.post(API_ROUTES.chat.createServiceConversation, {
+      service_type: serviceType, service_id: serviceId, other_user_id: providerId,
     });
-
     return response.data.conversation_id || response.data.conversation?.conversation_id;
-  };
+  }, [providerId, serviceId, serviceType]);
 
-  const fetchMessages = async () => {
+  const fetchMessages = useCallback(async () => {
     if (!serviceId || !serviceType) {
-      setErrorMessage('Parámetros de chat inválidos. Revisa el servicio y vuelve a intentarlo.');
-      return;
+      setErrorMessage('Parámetros de chat inválidos. Revisa el servicio y vuelve a intentarlo.'); return;
     }
-
     try {
       setErrorMessage(null);
-      const response = await api.get(`/chat/service/${serviceType}/${serviceId}`);
-      setConversationId(response.data.conversation_id);
-      setMessages(response.data.messages || []);
+      const response = await api.get(API_ROUTES.chat.serviceConversation(serviceType, serviceId));
+      const convId: string    = response.data.conversation_id;
+      const fetched: Message[] = response.data.messages || [];
+      setConversationId(convId); setMessages(fetched);
+      if (fetched.length > 0) setLastMessageAt(fetched[fetched.length - 1].created_at);
+      api.post(API_ROUTES.chat.markConversationRead(convId)).catch(() => {});
     } catch (error: any) {
       if (error.response?.status === 404 && providerId) {
         try {
-          const createdConversationId = await createServiceConversation();
-          if (createdConversationId) {
-            setConversationId(createdConversationId);
-            const response = await api.get(`/chat/service/${serviceType}/${serviceId}`);
-            setMessages(response.data.messages || []);
+          const createdId = await createServiceConversation();
+          if (createdId) {
+            setConversationId(createdId);
+            const r = await api.get(API_ROUTES.chat.serviceConversation(serviceType, serviceId));
+            const fetched: Message[] = r.data.messages || [];
+            setMessages(fetched);
+            if (fetched.length > 0) setLastMessageAt(fetched[fetched.length - 1].created_at);
             return;
           }
-        } catch (innerError) {
-          console.error('Error creando conversación de servicio:', innerError);
-        }
+        } catch { /* fall through */ }
       }
-      console.error('Error fetching service messages:', error);
-      setErrorMessage(
-        providerId
-          ? 'No se pudo cargar el chat. Intenta de nuevo más tarde.'
-          : 'Aún no hay proveedor asignado para este servicio.'
-      );
+      setErrorMessage(providerId ? 'No se pudo cargar el chat. Intenta de nuevo más tarde.' : 'Aún no hay proveedor asignado para este servicio.');
     }
-  };
+  }, [createServiceConversation, providerId, serviceId, serviceType]);
+
+  const pollNewMessages = useCallback(async () => {
+    if (!conversationId) return;
+    try {
+      const p = lastMessageAt ? { since: lastMessageAt } : {};
+      const response = await api.get(API_ROUTES.chat.conversationMessages(conversationId), { params: p });
+      const newMsgs: Message[] = response.data.messages || [];
+      if (newMsgs.length > 0) {
+        setMessages((prev) => [...prev, ...newMsgs]);
+        setLastMessageAt(newMsgs[newMsgs.length - 1].created_at);
+        api.post(API_ROUTES.chat.markConversationRead(conversationId)).catch(() => {});
+      }
+    } catch { /* silencioso */ }
+  }, [conversationId, lastMessageAt]);
 
   const sendMessage = async () => {
     if (!newMessage.trim()) return;
-    if (!conversationId) {
-      setErrorMessage('Conversación no disponible. Vuelve a cargar la pantalla.');
-      return;
-    }
-
+    if (!conversationId) { setErrorMessage('Conversación no disponible.'); return; }
     setLoading(true);
     try {
-      const response = await api.post(`/chat/conversations/${conversationId}/messages`, {
-        content: newMessage.trim(),
-      });
+      const response = await api.post(API_ROUTES.chat.conversationMessages(conversationId), { content: newMessage.trim() });
       setMessages((prev) => [...prev, response.data.message || response.data]);
       setNewMessage('');
-
-      setTimeout(() => {
-        flatListRef.current?.scrollToEnd({ animated: true });
-      }, 100);
-    } catch (error) {
-      console.error('Error sending chat message:', error);
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+    } catch {
       Alert.alert('Error', 'No se pudo enviar el mensaje');
     } finally {
       setLoading(false);
     }
   };
 
+  useEffect(() => { fetchMessages(); }, [fetchMessages]);
   useEffect(() => {
-    fetchMessages();
-    
-    // Poll for new messages every 5 seconds
-    const interval = setInterval(fetchMessages, 5000);
-    
+    if (!conversationId) return;
+    const interval = setInterval(pollNewMessages, 5000);
     return () => clearInterval(interval);
-  }, [serviceId]);
-
+  }, [conversationId, pollNewMessages]);
   useEffect(() => {
-    // Scroll to bottom when messages change
-    setTimeout(() => {
-      flatListRef.current?.scrollToEnd({ animated: true });
-    }, 100);
+    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
   }, [messages]);
 
   const renderMessage = ({ item }: { item: Message }) => {
-    const isOwnMessage = item.sender_id === user?.user_id;
-    
+    const isOwn = item.sender_id === user?.user_id;
     return (
-      <View style={[
-        styles.messageContainer,
-        isOwnMessage ? styles.ownMessage : styles.otherMessage
-      ]}>
-        {!isOwnMessage && (
-          <Text style={styles.senderName}>{item.sender_name}</Text>
-        )}
-        <View style={[
-          styles.messageBubble,
-          isOwnMessage ? styles.ownBubble : styles.otherBubble
-        ]}>
-          <Text style={[
-            styles.messageText,
-            isOwnMessage ? styles.ownText : styles.otherText
-          ]}>
-            {item.content}
-          </Text>
+      <View style={[styles.messageContainer, isOwn ? styles.ownMessage : styles.otherMessage]}>
+        {!isOwn && <Text style={styles.senderName}>{item.sender_name}</Text>}
+        <View style={[styles.messageBubble, isOwn ? styles.ownBubble : styles.otherBubble]}>
+          <Text style={[styles.messageText, isOwn ? styles.ownText : styles.otherText]}>{item.content}</Text>
         </View>
-        <Text style={[
-          styles.messageTime,
-          isOwnMessage ? styles.ownTime : styles.otherTime
-        ]}>
-          {new Date(item.created_at).toLocaleTimeString('es-VE', {
-            hour: '2-digit',
-            minute: '2-digit'
-          })}
+        <Text style={[styles.messageTime, isOwn ? styles.ownTime : styles.otherTime]}>
+          {new Date(item.created_at).toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' })}
         </Text>
       </View>
     );
@@ -169,22 +131,23 @@ export default function ChatScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <KeyboardAvoidingView 
-        style={styles.container} 
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        {/* Header */}
+      <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={styles.header}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-            <Ionicons name="arrow-back" size={24} color={COLORS.text} />
+            <Ionicons name="arrow-back" size={24} color={colors.text} />
           </TouchableOpacity>
           <Text style={styles.title}>Chat del Servicio</Text>
           <TouchableOpacity onPress={fetchMessages} style={styles.refreshButton}>
-            <Ionicons name="refresh" size={20} color={COLORS.primary} />
+            <Ionicons name="refresh" size={20} color={colors.primary} />
           </TouchableOpacity>
         </View>
 
-        {/* Messages List */}
+        {errorMessage && (
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorBannerText}>{errorMessage}</Text>
+          </View>
+        )}
+
         <FlatList
           ref={flatListRef}
           data={messages}
@@ -194,18 +157,18 @@ export default function ChatScreen() {
           showsVerticalScrollIndicator={false}
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
-              <Ionicons name="chatbubble-outline" size={64} color={COLORS.textLight} />
+              <Ionicons name="chatbubble-outline" size={64} color={colors.textLight} />
               <Text style={styles.emptyText}>No hay mensajes aún</Text>
               <Text style={styles.emptySubtext}>Envía el primer mensaje</Text>
             </View>
           }
         />
 
-        {/* Message Input */}
         <View style={styles.inputContainer}>
           <TextInput
             style={styles.textInput}
             placeholder="Escribe un mensaje..."
+            placeholderTextColor={colors.textLight}
             value={newMessage}
             onChangeText={setNewMessage}
             multiline
@@ -216,11 +179,7 @@ export default function ChatScreen() {
             onPress={sendMessage}
             disabled={!newMessage.trim() || loading}
           >
-            <Ionicons 
-              name="send" 
-              size={20} 
-              color={(!newMessage.trim() || loading) ? COLORS.textLight : COLORS.primary} 
-            />
+            <Ionicons name="send" size={20} color={(!newMessage.trim() || loading) ? colors.textLight : colors.primary} />
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
@@ -228,127 +187,35 @@ export default function ChatScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: SPACING.md,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    backgroundColor: COLORS.surface,
-  },
-  backButton: {
-    padding: SPACING.sm,
-  },
-  title: {
-    fontSize: FONT_SIZE.lg,
-    fontWeight: '600',
-    color: COLORS.text,
-  },
-  refreshButton: {
-    padding: SPACING.sm,
-  },
-  messagesContainer: {
-    padding: SPACING.md,
-    paddingBottom: SPACING.xl,
-  },
-  messageContainer: {
-    marginBottom: SPACING.md,
-    maxWidth: '80%',
-  },
-  ownMessage: {
-    alignSelf: 'flex-end',
-    alignItems: 'flex-end',
-  },
-  otherMessage: {
-    alignSelf: 'flex-start',
-    alignItems: 'flex-start',
-  },
-  senderName: {
-    fontSize: FONT_SIZE.sm,
-    color: COLORS.textSecondary,
-    marginBottom: SPACING.xs,
-  },
-  messageBubble: {
-    borderRadius: BORDER_RADIUS.lg,
-    padding: SPACING.sm,
-    maxWidth: '100%',
-  },
-  ownBubble: {
-    backgroundColor: COLORS.primary,
-  },
-  otherBubble: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  messageText: {
-    fontSize: FONT_SIZE.md,
-  },
-  ownText: {
-    color: COLORS.textOnPrimary,
-  },
-  otherText: {
-    color: COLORS.text,
-  },
-  messageTime: {
-    fontSize: FONT_SIZE.xs,
-    marginTop: SPACING.xs,
-  },
-  ownTime: {
-    color: COLORS.textSecondary,
-  },
-  otherTime: {
-    color: COLORS.textLight,
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: SPACING.xxl * 2,
-  },
-  emptyText: {
-    fontSize: FONT_SIZE.lg,
-    color: COLORS.textSecondary,
-    marginTop: SPACING.md,
-  },
-  emptySubtext: {
-    fontSize: FONT_SIZE.sm,
-    color: COLORS.textLight,
-    marginTop: SPACING.xs,
-  },
-  inputContainer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    padding: SPACING.md,
-    backgroundColor: COLORS.surface,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-  },
-  textInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: BORDER_RADIUS.lg,
-    padding: SPACING.sm,
-    marginRight: SPACING.sm,
-    maxHeight: 100,
-    backgroundColor: COLORS.background,
-    fontSize: FONT_SIZE.md,
-  },
-  sendButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: COLORS.primary + '20',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sendButtonDisabled: {
-    backgroundColor: COLORS.surface,
-  },
-});
+function makeStyles(colors: XuveColors) {
+  return StyleSheet.create({
+    container:          { flex: 1, backgroundColor: colors.background },
+    header:             { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: SPACING.md, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface },
+    backButton:         { padding: SPACING.sm },
+    title:              { fontSize: FONT_SIZE.lg, fontWeight: '600', color: colors.text },
+    refreshButton:      { padding: SPACING.sm },
+    errorBanner:        { marginHorizontal: SPACING.md, marginTop: SPACING.sm, paddingHorizontal: SPACING.md, paddingVertical: SPACING.sm, borderRadius: BORDER_RADIUS.md, backgroundColor: colors.accent + '20', borderWidth: 1, borderColor: colors.accent + '40' },
+    errorBannerText:    { fontSize: FONT_SIZE.sm, color: colors.accent, fontWeight: '500' },
+    messagesContainer:  { padding: SPACING.md, paddingBottom: SPACING.xl, backgroundColor: colors.background },
+    messageContainer:   { marginBottom: SPACING.md, maxWidth: '80%' },
+    ownMessage:         { alignSelf: 'flex-end', alignItems: 'flex-end' },
+    otherMessage:       { alignSelf: 'flex-start', alignItems: 'flex-start' },
+    senderName:         { fontSize: FONT_SIZE.sm, color: colors.textSecondary, marginBottom: SPACING.xs },
+    messageBubble:      { borderRadius: BORDER_RADIUS.lg, padding: SPACING.sm, maxWidth: '100%' },
+    ownBubble:          { backgroundColor: colors.primary },
+    otherBubble:        { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+    messageText:        { fontSize: FONT_SIZE.md },
+    ownText:            { color: colors.textOnPrimary },
+    otherText:          { color: colors.text },
+    messageTime:        { fontSize: FONT_SIZE.xs, marginTop: SPACING.xs },
+    ownTime:            { color: colors.textSecondary },
+    otherTime:          { color: colors.textLight },
+    emptyContainer:     { alignItems: 'center', justifyContent: 'center', paddingVertical: SPACING.xxl * 2, backgroundColor: colors.background },
+    emptyText:          { fontSize: FONT_SIZE.lg, color: colors.textSecondary, marginTop: SPACING.md },
+    emptySubtext:       { fontSize: FONT_SIZE.sm, color: colors.textLight, marginTop: SPACING.xs },
+    inputContainer:     { flexDirection: 'row', alignItems: 'flex-end', padding: SPACING.md, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border },
+    textInput:          { flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: BORDER_RADIUS.lg, padding: SPACING.sm, marginRight: SPACING.sm, maxHeight: 100, backgroundColor: colors.surfaceHighlight, fontSize: FONT_SIZE.md, color: colors.text },
+    sendButton:         { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.primary + '20', alignItems: 'center', justifyContent: 'center' },
+    sendButtonDisabled: { backgroundColor: colors.surfaceHighlight },
+  });
+}

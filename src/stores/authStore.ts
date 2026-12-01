@@ -1,22 +1,14 @@
 import { create } from 'zustand';
-import { authApi, setToken, removeToken, getToken } from '../api';
-
-export interface User {
-  user_id: string;
-  email: string;
-  name: string;
-  phone?: string;
-  picture?: string;
-  role: string;
-  sub_role?: string;
-  wallet_balance: number;
-  wallet_held?: number;
-  status: string;
-  kyc_status?: string;
-  avg_rating?: number;
-  total_trips?: number;
-  created_at: string;
-}
+import api, {
+  setSessionTokens,
+  removeToken,
+  getToken,
+  refreshSessionToken,
+  setUnauthorizedHandler,
+} from '../lib/api';
+import { API_ROUTES } from '../lib/api-contract';
+import type { User } from '../entities/user';
+import { getSafeErrorMessage } from '../utils/security';
 
 interface AuthState {
   user: User | null;
@@ -26,15 +18,16 @@ interface AuthState {
   
   // Actions
   login: (email: string, password: string) => Promise<void>;
-  register: (data: { email: string; password: string; name: string; phone: string; role?: string }) => Promise<void>;
-  forgotPassword: (email: string) => Promise<void>;
+  loginWithGoogle: (idToken: string) => Promise<void>;
+  register: (data: { email: string; password: string; name: string; phone: string }) => Promise<{ message: string }>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
   updateUser: (user: User) => void;
   refreshUser: () => Promise<void>;
+  forgotPassword: (email: string) => Promise<void>;
 }
 
-export const useAuthStore = create<AuthState>((set, get) => ({
+export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   token: null,
   isLoading: true,
@@ -42,47 +35,71 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   login: async (email: string, password: string) => {
     try {
-      const { user, token } = await authApi.login({ email, password });
-      
-      await setToken(token);
+      const response = await api.post(API_ROUTES.auth.login, { email, password });
+      const { user, token } = response.data;
+      await setSessionTokens(token);
       set({ user, token, isAuthenticated: true, isLoading: false });
-    } catch (error: any) {
-      const detail = error.response?.data?.detail;
-      const message = typeof detail === 'object' && detail?.message
-        ? detail.message
-        : (typeof detail === 'string' ? detail : 'Error al iniciar sesión');
-      const err: any = new Error(message);
-      err.code = typeof detail === 'object' ? detail?.code : undefined;
-      throw err;
+    } catch (error: unknown) {
+      throw new Error(
+        getSafeErrorMessage(error, 'Error al iniciar sesión', {
+          401: 'Email o contraseña incorrectos',
+          403: 'Cuenta pendiente de verificación. Revisa tu correo.',
+          422: 'Revisa el correo y la contraseña e inténtalo de nuevo.',
+        })
+      );
+    }
+  },
+
+  loginWithGoogle: async (idToken: string) => {
+    try {
+      const response = await api.post(API_ROUTES.auth.googleSession, { session_id: idToken });
+      const { user, token } = response.data;
+      await setSessionTokens(token);
+      set({ user, token, isAuthenticated: true, isLoading: false });
+    } catch (error: unknown) {
+      throw new Error(
+        getSafeErrorMessage(error, 'Error al iniciar sesión con Google', {
+          401: 'Token de Google inválido o expirado',
+          403: 'Cuenta pendiente de verificación.',
+        })
+      );
     }
   },
 
   register: async (data) => {
     try {
-      const { user, token } = await authApi.register(data);
-      
-      await setToken(token);
-      set({ user, token, isAuthenticated: true, isLoading: false });
-    } catch (error: any) {
-      throw new Error(error.response?.data?.detail || 'Error al registrarse');
-    }
-  },
-
-  forgotPassword: async (email: string) => {
-    try {
-      // El backend responde igual exista o no el email (no revela cuentas).
-      await authApi.forgotPassword({ email });
-    } catch (error: any) {
+      const payload = {
+        email: data.email,
+        password: data.password,
+        name: data.name,
+        phone: data.phone,
+      };
+      const response = await api.post(API_ROUTES.auth.register, payload);
+      const maybeUser = response.data?.user;
+      const maybeToken = response.data?.token;
+      if (maybeUser && maybeToken) {
+        await setSessionTokens(maybeToken);
+        set({ user: maybeUser, token: maybeToken, isAuthenticated: true, isLoading: false });
+      }
+      return {
+        message:
+          response.data?.message ||
+          'Si los datos son correctos, recibirás un correo de confirmación.',
+      };
+    } catch (error: unknown) {
       throw new Error(
-        error.response?.data?.detail || 'No se pudo enviar el correo de recuperación'
+        getSafeErrorMessage(error, 'Error al registrarse', {
+          409: 'No se pudo completar el registro con esos datos.',
+          422: 'Revisa los datos del formulario e inténtalo de nuevo.',
+        })
       );
     }
   },
 
   logout: async () => {
     try {
-      await authApi.logout();
-    } catch (e) {
+      await api.post(API_ROUTES.auth.logout);
+    } catch {
       // Ignore errors
     }
     await removeToken();
@@ -90,21 +107,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   checkAuth: async () => {
+    set({ isLoading: true });
     try {
-      const token = await getToken();
+      let token = await getToken();
       if (!token) {
-        set({ isLoading: false, isAuthenticated: false });
+        token = await refreshSessionToken();
+      }
+      if (!token) {
+        set({ user: null, token: null, isLoading: false, isAuthenticated: false });
         return;
       }
 
-      const user = await authApi.getMe();
-      set({ 
-        user, 
-        token, 
-        isAuthenticated: true, 
-        isLoading: false 
+      const response = await api.get(API_ROUTES.auth.me);
+      set({
+        user: response.data,
+        token,
+        isAuthenticated: true,
+        isLoading: false
       });
-    } catch (error) {
+    } catch {
       await removeToken();
       set({ user: null, token: null, isAuthenticated: false, isLoading: false });
     }
@@ -114,12 +135,29 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ user });
   },
 
+  forgotPassword: async (email: string) => {
+    try {
+      await api.post(API_ROUTES.auth.forgotPassword, { email });
+    } catch (error: unknown) {
+      throw new Error(getSafeErrorMessage(error, 'No se pudo enviar el correo de recuperación'));
+    }
+  },
+
   refreshUser: async () => {
     try {
-      const user = await authApi.getMe();
-      set({ user });
-    } catch (error) {
-      console.error('Error refreshing user:', error);
+      const response = await api.get(API_ROUTES.auth.me);
+      set({ user: response.data });
+    } catch {
+      // noop: refresh silencioso
     }
   },
 }));
+
+setUnauthorizedHandler(async () => {
+  useAuthStore.setState({
+    user: null,
+    token: null,
+    isAuthenticated: false,
+    isLoading: false,
+  });
+});

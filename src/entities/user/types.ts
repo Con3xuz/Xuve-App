@@ -5,20 +5,22 @@
 // ─── Enums como union types (preferible a enum de TS para tree-shaking) ──────
 
 export type UserRole =
-  | 'user'
-  | 'socio_conductor'
-  | 'socio_repartidor'
-  | 'socio_comercial'
+  | 'cliente'
+  | 'conductor'
+  | 'repartidor'
+  | 'comercio'
   | 'rent_owner'
   | 'carga_pesada'
   | 'line_admin'
   | 'chofer_linea'
   | 'medico'
-  | 'admin';
+  | 'admin'
+  | 'admin_ops'
+  | 'admin_kyc';
 
 export type UserStatus = 'active' | 'inactive' | 'suspended';
 
-export type KycStatus = 'pending' | 'approved' | 'rejected';
+export type KycStatus = 'none' | 'pending' | 'in_review' | 'approved' | 'rejected';
 
 // ─── Entidad principal ───────────────────────────────────────────────────────
 
@@ -35,6 +37,7 @@ export interface User {
   status: UserStatus;
   kyc_status?: KycStatus;
   avg_rating?: number;      // 0–5, solo relevante para socios
+  total_trips?: number;
   created_at: string;       // ISO 8601
 }
 
@@ -48,23 +51,25 @@ export interface WalletSummary {
 
 // Útil para mostrar el nombre del rol en la UI (ej. badges, headers)
 export const ROLE_LABELS: Record<UserRole, string> = {
-  user:              'Cliente',
-  socio_conductor:   'Conductor',
-  socio_repartidor:  'Repartidor',
-  socio_comercial:   'Comercio',
+  cliente:           'Cliente',
+  conductor:         'Conductor',
+  repartidor:        'Repartidor',
+  comercio:          'Comercio',
   rent_owner:        'Rent-a-Car',
   carga_pesada:      'Carga',
   line_admin:        'Terminal',
   chofer_linea:      'Chofer Línea',
   medico:            'Médico',
   admin:             'Administrador',
+  admin_ops:         'Administrador Ops',
+  admin_kyc:         'Administrador KYC',
 } as const;
 
 // Roles que necesitan suscripción diaria activa para operar
 export const SUBSCRIPTION_ROLES: ReadonlySet<UserRole> = new Set([
-  'socio_conductor',
-  'socio_repartidor',
-  'socio_comercial',
+  'conductor',
+  'repartidor',
+  'comercio',
   'rent_owner',
   'carga_pesada',
 ]);

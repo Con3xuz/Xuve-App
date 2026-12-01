@@ -1,77 +1,44 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  RefreshControl,
-  Alert,
-  Switch,
+  View, Text, StyleSheet, ScrollView, TouchableOpacity,
+  RefreshControl, Alert, Switch,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../stores/authStore';
-import { Card, Button } from '../components/ui';
-import { COLORS, SPACING, FONT_SIZE, BORDER_RADIUS } from '../constants/theme';
-import api from '../api';
-import XuveMapView from '../components/XuveMapView';
+import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../constants/theme';
+import { useTheme } from '../context/ThemeContext';
+import * as Location from 'expo-location';
+import api from '../lib/api';
+import { API_ROUTES } from '../lib/api-contract';
+import { getSafeErrorMessage } from '../utils/security';
 
 export default function ConductorDashboard() {
   const router = useRouter();
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   const { user, refreshUser } = useAuthStore();
   const [isOnline, setIsOnline] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [togglingOnline, setTogglingOnline] = useState(false);
   const [pendingRequests, setPendingRequests] = useState<any[]>([]);
-  const [todayEarnings, setTodayEarnings] = useState(0);
-  const [todayTrips, setTodayTrips] = useState(0);
-  const [hasSubscription, setHasSubscription] = useState(false);
-  const [socioProfile, setSocioProfile] = useState<any>(null);
+  const todayEarnings = 0;
+  const todayTrips = 0;
 
   const availableBalance = (user?.wallet_balance || 0) - (user?.wallet_held || 0);
 
-  const fetchProfile = async () => {
-    try {
-      const res = await api.get('/socio/conductor/profile');
-      setSocioProfile(res.data);
-      setIsOnline(res.data.is_online || false);
-    } catch (error) {
-      console.log('Conductor profile not found');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const fetchPendingRequests = async () => {
     try {
-      const res = await api.get('/services/driver/pending');
+      const res = await api.get(API_ROUTES.services.driverPending);
       setPendingRequests(res.data || []);
-    } catch (error) {
-      console.log('No pending requests');
-    }
+    } catch {}
   };
 
-  const checkSubscription = async () => {
-    try {
-      const res = await api.get('/subscription/status');
-      setHasSubscription(res.data.is_active || false);
-    } catch (error) {
-      console.log('Subscription check failed');
-    }
-  };
-
-  useEffect(() => {
-    fetchProfile();
-    fetchPendingRequests();
-    checkSubscription();
-  }, []);
+  useEffect(() => { fetchPendingRequests(); }, []);
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchProfile(), fetchPendingRequests(), checkSubscription(), refreshUser()]);
+    await Promise.all([fetchPendingRequests(), refreshUser()]);
     setRefreshing(false);
   };
 
@@ -79,56 +46,52 @@ export default function ConductorDashboard() {
     setTogglingOnline(true);
     try {
       if (!isOnline) {
-        // Check subscription first
-        if (!hasSubscription) {
-          try {
-            await api.post('/subscription/activate', { role: 'socio_conductor' });
-            setHasSubscription(true);
-          } catch (subError: any) {
-            Alert.alert('Suscripción requerida', subError.response?.data?.detail || 'Se requiere $1.00 USD diario para conectarte. Recarga tu wallet.');
-            setTogglingOnline(false);
-            return;
-          }
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        let coords = { latitude: 0, longitude: 0 };
+        if (status === 'granted') {
+          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
         }
-        await api.post('/socio/conductor/go-online?lat=8.5897&lng=-71.1561');
+        await api.post(API_ROUTES.services.providerAvailability, { is_available: true, location: coords });
         setIsOnline(true);
         Alert.alert('En línea', '¡Estás recibiendo solicitudes!');
       } else {
-        await api.post('/socio/conductor/go-offline');
+        await api.post(API_ROUTES.services.providerAvailability, { is_available: false });
         setIsOnline(false);
       }
       await refreshUser();
     } catch (error: any) {
-      Alert.alert('Error', error.response?.data?.detail || 'Error al cambiar estado');
-    } finally {
-      setTogglingOnline(false);
-    }
+      Alert.alert('Error', getSafeErrorMessage(error, 'Error al cambiar estado', {
+        400: 'No se pudo actualizar tu disponibilidad.',
+        403: 'Tu cuenta no tiene permisos para esta acción.',
+        422: 'Revisa tu ubicación e inténtalo de nuevo.',
+      }));
+    } finally { setTogglingOnline(false); }
   };
 
   const acceptRequest = async (serviceId: string) => {
     try {
-      await api.post(`/services/${serviceId}/accept`);
+      await api.post(API_ROUTES.services.accept(serviceId));
       Alert.alert('Aceptado', '¡Viaje aceptado!');
       fetchPendingRequests();
     } catch (error: any) {
-      Alert.alert('Error', error.response?.data?.detail || 'Error al aceptar');
+      Alert.alert('Error', getSafeErrorMessage(error, 'Error al aceptar', {
+        400: 'No se pudo aceptar esta solicitud.',
+        409: 'La solicitud cambió de estado.',
+        422: 'La solicitud no es válida.',
+      }));
     }
   };
 
-  const rejectRequest = async (serviceId: string) => {
-    try {
-      await api.post(`/services/${serviceId}/reject`);
-      fetchPendingRequests();
-    } catch (error: any) {
-      Alert.alert('Error', 'Error al rechazar');
-    }
+  const rejectRequest = (serviceId: string) => {
+    setPendingRequests((prev) => prev.filter((r) => r.service_id !== serviceId));
   };
 
   return (
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.scrollContent}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={COLORS.primary} />}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
       showsVerticalScrollIndicator={false}
     >
       {/* Status Header */}
@@ -142,61 +105,40 @@ export default function ConductorDashboard() {
           </View>
         </View>
         <View style={styles.onlineToggle}>
-          <Text style={[styles.onlineLabel, { color: isOnline ? COLORS.primary : COLORS.accent }]}>
-            {isOnline ? 'EN LNEA' : 'DESCONECTADO'}
+          <Text style={[styles.onlineLabel, { color: isOnline ? colors.primary : colors.accent }]}>
+            {isOnline ? 'EN LÍNEA' : 'DESCONECTADO'}
           </Text>
           <Switch
             value={isOnline}
             onValueChange={toggleOnline}
             disabled={togglingOnline}
-            trackColor={{ false: COLORS.border, true: COLORS.primary + '40' }}
-            thumbColor={isOnline ? COLORS.primary : COLORS.textLight}
+            trackColor={{ false: colors.border, true: colors.primary + '40' }}
+            thumbColor={isOnline ? colors.primary : colors.textLight}
           />
         </View>
       </View>
 
-      {/* Mapa interactivo en tiempo real para el conductor */}
-      <View style={styles.mapWrapper}>
-        <XuveMapView
-          isConductorMode={true}
-          style={styles.conductorMap}
-        />
-        <View style={styles.conductorOverlay}>
-          <View style={[styles.statusDot, { backgroundColor: isOnline ? COLORS.primary : COLORS.accent }]} />
-          <Text style={styles.conductorOverlayText}>
-            {isOnline ? 'En línea • Cobertura activa' : 'Desconectado • Actívate para recibir viajes'}
-          </Text>
-        </View>
+      {/* Map placeholder */}
+      <View style={styles.mapPlaceholder}>
+        <View style={[styles.statusDot, { backgroundColor: isOnline ? colors.primary : colors.accent }]} />
+        <Ionicons name="navigate-circle" size={64} color={isOnline ? colors.primary + '50' : colors.textLight + '30'} />
+        <Text style={styles.mapText}>{isOnline ? 'Buscando pasajeros...' : 'Conéctate para recibir viajes'}</Text>
       </View>
-
-      {/* Subscription Banner */}
-      {!hasSubscription && (
-        <View style={styles.subscriptionBanner}>
-          <Ionicons name="flash" size={20} color={COLORS.warning} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.subBannerTitle}>Suscripción Diaria</Text>
-            <Text style={styles.subBannerText}>$1.00 USD/día para recibir solicitudes</Text>
-          </View>
-          <TouchableOpacity style={styles.subActivateBtn} onPress={toggleOnline}>
-            <Text style={styles.subActivateText}>ACTIVAR</Text>
-          </TouchableOpacity>
-        </View>
-      )}
 
       {/* Stats Cards */}
       <View style={styles.statsRow}>
         <View style={styles.statCard}>
-          <Ionicons name="car" size={20} color={COLORS.primary} />
+          <Ionicons name="car" size={20} color={colors.primary} />
           <Text style={styles.statValue}>{todayTrips}</Text>
           <Text style={styles.statLabel}>Viajes hoy</Text>
         </View>
         <View style={styles.statCard}>
-          <Ionicons name="cash" size={20} color={COLORS.primary} />
+          <Ionicons name="cash" size={20} color={colors.primary} />
           <Text style={styles.statValue}>${todayEarnings.toFixed(2)}</Text>
           <Text style={styles.statLabel}>Ganancias</Text>
         </View>
         <View style={styles.statCard}>
-          <Ionicons name="wallet" size={20} color={COLORS.secondary} />
+          <Ionicons name="wallet" size={20} color={colors.secondary} />
           <Text style={styles.statValue}>${availableBalance.toFixed(2)}</Text>
           <Text style={styles.statLabel}>Balance</Text>
         </View>
@@ -206,7 +148,7 @@ export default function ConductorDashboard() {
       <Text style={styles.sectionTitle}>SOLICITUDES PENDIENTES</Text>
       {pendingRequests.length === 0 ? (
         <View style={styles.emptyBox}>
-          <Ionicons name="car-outline" size={40} color={COLORS.textLight} />
+          <Ionicons name="car-outline" size={40} color={colors.textLight} />
           <Text style={styles.emptyText}>{isOnline ? 'Esperando solicitudes...' : 'Conéctate para ver solicitudes'}</Text>
         </View>
       ) : (
@@ -214,25 +156,29 @@ export default function ConductorDashboard() {
           <View key={req.service_id} style={styles.requestCard}>
             <View style={styles.requestInfo}>
               <View style={styles.requestRow}>
-                <View style={[styles.dot, { backgroundColor: COLORS.primary }]} />
-                <Text style={styles.requestAddress} numberOfLines={1}>{req.pickup_address}</Text>
+                <View style={[styles.dot, { backgroundColor: colors.primary }]} />
+                <Text style={styles.requestAddress} numberOfLines={1}>
+                  {req.pickup_address || `${(req.pickup_lat ?? 0).toFixed(4)}, ${(req.pickup_lng ?? 0).toFixed(4)}`}
+                </Text>
               </View>
               <View style={styles.dividerLine} />
               <View style={styles.requestRow}>
-                <View style={[styles.dot, { backgroundColor: COLORS.accent }]} />
-                <Text style={styles.requestAddress} numberOfLines={1}>{req.dropoff_address}</Text>
+                <View style={[styles.dot, { backgroundColor: colors.accent }]} />
+                <Text style={styles.requestAddress} numberOfLines={1}>
+                  {req.dropoff_address || `${(req.dropoff_lat ?? 0).toFixed(4)}, ${(req.dropoff_lng ?? 0).toFixed(4)}`}
+                </Text>
               </View>
               <View style={styles.requestMeta}>
-                <Text style={styles.requestFare}>${req.fare?.toFixed(2) || '0.00'}</Text>
-                <Text style={styles.requestType}>{req.vehicle_type}</Text>
+                <Text style={styles.requestFare}>${(req.fare ?? req.estimated_fare ?? 0).toFixed(2)}</Text>
+                <Text style={styles.requestType}>{req.vehicle_preference || req.service_type || 'ride'}</Text>
               </View>
             </View>
             <View style={styles.requestActions}>
               <TouchableOpacity style={styles.acceptBtn} onPress={() => acceptRequest(req.service_id)}>
-                <Ionicons name="checkmark" size={22} color={COLORS.textOnPrimary} />
+                <Ionicons name="checkmark" size={22} color={colors.textOnPrimary} />
               </TouchableOpacity>
               <TouchableOpacity style={styles.rejectBtn} onPress={() => rejectRequest(req.service_id)}>
-                <Ionicons name="close" size={22} color={COLORS.accent} />
+                <Ionicons name="close" size={22} color={colors.accent} />
               </TouchableOpacity>
             </View>
           </View>
@@ -243,11 +189,11 @@ export default function ConductorDashboard() {
       <Text style={styles.sectionTitle}>ACCIONES RAPIDAS</Text>
       <View style={styles.quickActionsRow}>
         <TouchableOpacity style={styles.quickAction} onPress={() => router.push('/(main)/service-history')}>
-          <Ionicons name="time" size={20} color={COLORS.secondary} />
+          <Ionicons name="time" size={20} color={colors.secondary} />
           <Text style={styles.quickActionText}>Historial</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.quickAction} onPress={() => router.push('/(main)/chat')}>
-          <Ionicons name="chatbubbles" size={20} color={COLORS.primary} />
+          <Ionicons name="chatbubbles" size={20} color={colors.primary} />
           <Text style={styles.quickActionText}>Chat</Text>
         </TouchableOpacity>
       </View>
@@ -255,75 +201,41 @@ export default function ConductorDashboard() {
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  scrollContent: { padding: SPACING.md, paddingBottom: 100 },
-  statusHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: SPACING.md },
-  roleLabel: { fontSize: FONT_SIZE.xs, color: COLORS.primary, fontWeight: '700', letterSpacing: 2 },
-  userName: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: COLORS.text },
-  ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
-  ratingText: { fontSize: FONT_SIZE.sm, color: '#F59E0B' },
-  onlineToggle: { alignItems: 'center', gap: SPACING.xs },
-  onlineLabel: { fontSize: FONT_SIZE.xs, fontWeight: '700', letterSpacing: 1 },
-  mapWrapper: {
-    height: 220,
-    borderRadius: BORDER_RADIUS.xxl,
-    overflow: 'hidden',
-    marginBottom: SPACING.md,
-    position: 'relative',
-    borderWidth: 1.5,
-    borderColor: 'rgba(77, 255, 145, 0.3)',
-  },
-  conductorMap: {
-    height: '100%',
-    width: '100%',
-  },
-  conductorOverlay: {
-    position: 'absolute',
-    bottom: SPACING.sm,
-    left: SPACING.sm,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(10, 10, 18, 0.88)',
-    paddingHorizontal: SPACING.md,
-    paddingVertical: 6,
-    borderRadius: BORDER_RADIUS.full,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-  },
-  conductorOverlayText: {
-    fontSize: FONT_SIZE.xs,
-    color: COLORS.text,
-    fontWeight: '600',
-  },
-  statusDot: { width: 10, height: 10, borderRadius: 5 },
-  mapText: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary, marginTop: SPACING.sm },
-  subscriptionBanner: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, backgroundColor: '#F59E0B15', borderWidth: 1, borderColor: '#F59E0B30', borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, marginBottom: SPACING.md },
-  subBannerTitle: { fontSize: FONT_SIZE.md, fontWeight: '600', color: '#F59E0B' },
-  subBannerText: { fontSize: FONT_SIZE.xs, color: COLORS.textSecondary },
-  subActivateBtn: { backgroundColor: '#F59E0B', paddingHorizontal: SPACING.md, paddingVertical: SPACING.sm, borderRadius: BORDER_RADIUS.lg },
-  subActivateText: { fontSize: FONT_SIZE.xs, fontWeight: '700', color: '#000' },
-  statsRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
-  statCard: { flex: 1, backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', gap: SPACING.xs },
-  statValue: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: COLORS.text },
-  statLabel: { fontSize: FONT_SIZE.xs, color: COLORS.textLight },
-  sectionTitle: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: COLORS.textSecondary, letterSpacing: 1, marginBottom: SPACING.md },
-  emptyBox: { backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border, padding: SPACING.xl, alignItems: 'center', gap: SPACING.sm },
-  emptyText: { fontSize: FONT_SIZE.md, color: COLORS.textLight },
-  requestCard: { flexDirection: 'row', backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border, padding: SPACING.md, marginBottom: SPACING.sm },
-  requestInfo: { flex: 1 },
-  requestRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  dividerLine: { width: 2, height: 16, backgroundColor: COLORS.border, marginLeft: 4, marginVertical: 2 },
-  requestAddress: { flex: 1, fontSize: FONT_SIZE.sm, color: COLORS.text },
-  requestMeta: { flexDirection: 'row', justifyContent: 'space-between', marginTop: SPACING.sm },
-  requestFare: { fontSize: FONT_SIZE.lg, fontWeight: 'bold', color: COLORS.primary },
-  requestType: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary },
-  requestActions: { justifyContent: 'center', gap: SPACING.sm, marginLeft: SPACING.md },
-  acceptBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: COLORS.primary, justifyContent: 'center', alignItems: 'center' },
-  rejectBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: COLORS.accent + '20', borderWidth: 1, borderColor: COLORS.accent, justifyContent: 'center', alignItems: 'center' },
-  quickActionsRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
-  quickAction: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border, paddingVertical: SPACING.md },
-  quickActionText: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: COLORS.textSecondary },
-});
+function makeStyles(colors: XuveColors) {
+  return StyleSheet.create({
+    container:        { flex: 1, backgroundColor: colors.background },
+    scrollContent:    { padding: SPACING.md, paddingBottom: 100 },
+    statusHeader:     { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: SPACING.md },
+    roleLabel:        { fontSize: FONT_SIZE.xs, color: colors.primary, fontWeight: '700', letterSpacing: 2 },
+    userName:         { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
+    ratingRow:        { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
+    ratingText:       { fontSize: FONT_SIZE.sm, color: '#F59E0B' },
+    onlineToggle:     { alignItems: 'center', gap: SPACING.xs },
+    onlineLabel:      { fontSize: FONT_SIZE.xs, fontWeight: '700', letterSpacing: 1 },
+    mapPlaceholder:   { height: 180, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, borderWidth: 1, borderColor: colors.border, justifyContent: 'center', alignItems: 'center', marginBottom: SPACING.md, position: 'relative' },
+    statusDot:        { width: 12, height: 12, borderRadius: 6, position: 'absolute', top: SPACING.md, right: SPACING.md },
+    mapText:          { fontSize: FONT_SIZE.sm, color: colors.textSecondary, marginTop: SPACING.sm },
+    statsRow:         { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
+    statCard:         { flex: 1, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: SPACING.xs },
+    statValue:        { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
+    statLabel:        { fontSize: FONT_SIZE.xs, color: colors.textLight },
+    sectionTitle:     { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.textSecondary, letterSpacing: 1, marginBottom: SPACING.md },
+    emptyBox:         { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.xl, alignItems: 'center', gap: SPACING.sm },
+    emptyText:        { fontSize: FONT_SIZE.md, color: colors.textLight },
+    requestCard:      { flexDirection: 'row', backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.md, marginBottom: SPACING.sm },
+    requestInfo:      { flex: 1 },
+    requestRow:       { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+    dot:              { width: 10, height: 10, borderRadius: 5 },
+    dividerLine:      { width: 2, height: 16, backgroundColor: colors.border, marginLeft: 4, marginVertical: 2 },
+    requestAddress:   { flex: 1, fontSize: FONT_SIZE.sm, color: colors.text },
+    requestMeta:      { flexDirection: 'row', justifyContent: 'space-between', marginTop: SPACING.sm },
+    requestFare:      { fontSize: FONT_SIZE.lg, fontWeight: 'bold', color: colors.primary },
+    requestType:      { fontSize: FONT_SIZE.sm, color: colors.textSecondary },
+    requestActions:   { justifyContent: 'center', gap: SPACING.sm, marginLeft: SPACING.md },
+    acceptBtn:        { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.primary, justifyContent: 'center', alignItems: 'center' },
+    rejectBtn:        { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.accent + '20', borderWidth: 1, borderColor: colors.accent, justifyContent: 'center', alignItems: 'center' },
+    quickActionsRow:  { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
+    quickAction:      { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, paddingVertical: SPACING.md },
+    quickActionText:  { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary },
+  });
+}

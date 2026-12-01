@@ -1,10 +1,11 @@
 // entities/user/hooks/useCurrentUser.ts
 // Hook centralizado para datos del usuario autenticado.
-// Reemplaza el patrón manual: useState + useEffect + api.get('/auth/me').
+// Reemplaza el patrón manual: useState + useEffect + api.get(API_ROUTES.auth.me).
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '../../../stores/authStore';
-import { authApi } from '../../../api';
+import api from '../../../lib/api';
+import { API_ROUTES } from '../../../lib/api-contract';
 import { computeWalletSummary } from '../types';
 import type { User, WalletSummary } from '../types';
 
@@ -25,7 +26,7 @@ export function useCurrentUser() {
   return useQuery<User, Error>({
     queryKey: USER_QUERY_KEY,
     queryFn: async () => {
-      const data = await authApi.getMe<User>();
+      const { data } = await api.get<User>(API_ROUTES.auth.me);
       // Mantiene el authStore sincronizado con la respuesta del servidor
       updateUser(data);
       return data;

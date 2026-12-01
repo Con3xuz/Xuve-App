@@ -52,6 +52,6 @@ const styles = StyleSheet.create({
   neon: {
     borderWidth: 1,
     borderColor: COLORS.primary + '40',
-    ...SHADOWS.neon,
+    ...SHADOWS.amber,
   },
 });

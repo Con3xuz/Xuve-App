@@ -1,166 +1,222 @@
-import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Animated, Image } from 'react-native';
+import React, { useEffect, useMemo, useRef } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Dimensions,
+  Platform,
+  Image,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuthStore } from '../src/stores/authStore';
-import { COLORS, SPACING, FONT_SIZE, XUVE_LOGO_URL } from '../src/constants/theme';
+import { SPACING, FONT_SIZE, XUVE_X, type XuveColors } from '../src/constants/theme';
+import { useTheme } from '../src/context/ThemeContext';
+
+const TAGLINE = 'SUPER APP VENEZOLANA';
+const NAME_TAIL = 'uve';
+const SCREEN_HEIGHT = Dimensions.get('window').height;
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 export default function SplashScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   const { isAuthenticated, isLoading, user } = useAuthStore();
-  const pulseAnim = useRef(new Animated.Value(0.3)).current;
-  const scaleAnim = useRef(new Animated.Value(0.8)).current;
-  const fadeAnim = useRef(new Animated.Value(0)).current;
+
+  const fallY = useRef(new Animated.Value(-SCREEN_HEIGHT)).current;
+  const xScale = useRef(new Animated.Value(1)).current;
+  const glowAnim = useRef(new Animated.Value(0.06)).current;
+  const tailOpacities = useRef(NAME_TAIL.split('').map(() => new Animated.Value(0))).current;
+  const taglineOpacities = useRef(TAGLINE.split('').map(() => new Animated.Value(0))).current;
 
   useEffect(() => {
-    // Pulse glow animation
     Animated.loop(
       Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 0.8,
-          duration: 1500,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 0.3,
-          duration: 1500,
-          useNativeDriver: true,
-        }),
+        Animated.timing(glowAnim, { toValue: 0.20, duration: 2200, useNativeDriver: USE_NATIVE_DRIVER }),
+        Animated.timing(glowAnim, { toValue: 0.06, duration: 2200, useNativeDriver: USE_NATIVE_DRIVER }),
       ])
     ).start();
 
-    // Scale in
-    Animated.spring(scaleAnim, {
-      toValue: 1,
-      tension: 50,
-      friction: 7,
-      useNativeDriver: true,
-    }).start();
+    const dropAndBounce = Animated.sequence([
+      Animated.timing(fallY, {
+        toValue: 0,
+        duration: 650,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }),
+      Animated.parallel([
+        Animated.sequence([
+          Animated.timing(xScale, { toValue: 1.08, duration: 90, useNativeDriver: USE_NATIVE_DRIVER }),
+          Animated.timing(xScale, { toValue: 1, duration: 90, useNativeDriver: USE_NATIVE_DRIVER }),
+        ]),
+        Animated.timing(fallY, {
+          toValue: -70,
+          duration: 180,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+      ]),
+      Animated.timing(fallY, {
+        toValue: 0,
+        duration: 180,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }),
+      Animated.parallel([
+        Animated.sequence([
+          Animated.timing(xScale, { toValue: 1.04, duration: 70, useNativeDriver: USE_NATIVE_DRIVER }),
+          Animated.timing(xScale, { toValue: 1, duration: 70, useNativeDriver: USE_NATIVE_DRIVER }),
+        ]),
+        Animated.timing(fallY, {
+          toValue: -28,
+          duration: 130,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+      ]),
+      Animated.timing(fallY, {
+        toValue: 0,
+        duration: 130,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }),
+    ]);
 
-    // Fade in
-    Animated.timing(fadeAnim, {
-      toValue: 1,
-      duration: 800,
-      useNativeDriver: true,
-    }).start();
+    const tailReveal = Animated.stagger(
+      90,
+      tailOpacities.map((v) =>
+        Animated.timing(v, { toValue: 1, duration: 220, useNativeDriver: USE_NATIVE_DRIVER })
+      )
+    );
+
+    const taglineReveal = Animated.stagger(
+      55,
+      taglineOpacities.map((v) =>
+        Animated.timing(v, { toValue: 1, duration: 180, useNativeDriver: USE_NATIVE_DRIVER })
+      )
+    );
+
+    Animated.sequence([
+      dropAndBounce,
+      Animated.delay(120),
+      tailReveal,
+      Animated.delay(120),
+      taglineReveal,
+    ]).start();
   }, []);
 
   useEffect(() => {
     if (!isLoading) {
       const timer = setTimeout(() => {
-        if (isAuthenticated && user) {
-          router.replace('/(main)/home');
-        } else {
-          router.replace('/(auth)/login');
-        }
-      }, 1500);
+        router.replace(isAuthenticated && user ? '/(main)/home' : '/(auth)/login');
+      }, 3600);
       return () => clearTimeout(timer);
     }
-  }, [isLoading, isAuthenticated, user]);
+  }, [isLoading, isAuthenticated, user, router]);
 
   return (
     <View style={styles.container}>
-      {/* Background glow effect */}
-      <Animated.View style={[styles.glowCircle, { opacity: pulseAnim }]} />
+      <Animated.View style={[styles.glowCircle, { opacity: glowAnim }]} />
 
-      <Animated.View style={[styles.logoContainer, { transform: [{ scale: scaleAnim }], opacity: fadeAnim }]}>
-        {/* Logo with neon border */}
-        <View style={styles.logoWrapper}>
-          <View style={styles.logoGlow} />
-          <View style={styles.logoBorder}>
-            <Image
-              source={{ uri: XUVE_LOGO_URL }}
-              style={styles.logoImage}
-              resizeMode="cover"
-            />
-          </View>
+      <View style={styles.logoRow}>
+        <Animated.View style={{ transform: [{ translateY: fallY }, { scale: xScale }] }}>
+          <Image
+            source={XUVE_X}
+            style={styles.xImage}
+            resizeMode="contain"
+          />
+        </Animated.View>
+        <View style={styles.tailRow}>
+          {NAME_TAIL.split('').map((ch, i) => (
+            <Animated.Text key={`tail-${i}`} style={[styles.tailLetter, { opacity: tailOpacities[i] }]}>
+              {ch}
+            </Animated.Text>
+          ))}
         </View>
+      </View>
 
-        <Text style={styles.title}>XUVE</Text>
-        <Text style={styles.subtitle}>SuperApp</Text>
-        <Text style={styles.tagline}>Movilidad & Comercio para Venezuela</Text>
-      </Animated.View>
+      <View style={styles.taglineRow}>
+        {TAGLINE.split('').map((ch, i) => (
+          <Animated.Text
+            key={`tag-${i}`}
+            style={[styles.taglineLetter, { opacity: taglineOpacities[i] }]}
+          >
+            {ch === ' ' ? '  ' : ch}
+          </Animated.Text>
+        ))}
+      </View>
 
-      <Animated.View style={[styles.footer, { opacity: fadeAnim }]}>
-        <ActivityIndicator size="small" color={COLORS.primary} />
+      <View style={styles.footer}>
+        <ActivityIndicator size="small" color={colors.primary} />
         <Text style={styles.loadingText}>Cargando...</Text>
-      </Animated.View>
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: SPACING.xl,
-  },
-  glowCircle: {
-    position: 'absolute',
-    width: 300,
-    height: 300,
-    borderRadius: 150,
-    backgroundColor: COLORS.primary,
-    opacity: 0.15,
-  },
-  logoContainer: {
-    alignItems: 'center',
-  },
-  logoWrapper: {
-    position: 'relative',
-    marginBottom: SPACING.lg,
-  },
-  logoGlow: {
-    position: 'absolute',
-    top: -10,
-    left: -10,
-    right: -10,
-    bottom: -10,
-    borderRadius: 80,
-    backgroundColor: COLORS.primary,
-    opacity: 0.15,
-  },
-  logoBorder: {
-    width: 130,
-    height: 130,
-    borderRadius: 65,
-    overflow: 'hidden',
-    borderWidth: 2,
-    borderColor: COLORS.primary + '60',
-  },
-  logoImage: {
-    width: '100%',
-    height: '100%',
-  },
-  title: {
-    fontSize: 48,
-    fontWeight: 'bold',
-    color: COLORS.text,
-    letterSpacing: 4,
-  },
-  subtitle: {
-    fontSize: FONT_SIZE.xl,
-    color: COLORS.primary,
-    marginTop: SPACING.xs,
-    fontWeight: '600',
-    letterSpacing: 2,
-  },
-  tagline: {
-    fontSize: FONT_SIZE.sm,
-    color: COLORS.textSecondary,
-    marginTop: SPACING.md,
-    letterSpacing: 1,
-  },
-  footer: {
-    position: 'absolute',
-    bottom: SPACING.xxl * 2,
-    alignItems: 'center',
-    gap: SPACING.sm,
-  },
-  loadingText: {
-    fontSize: FONT_SIZE.sm,
-    color: COLORS.textSecondary,
-    letterSpacing: 1,
-  },
-});
+function makeStyles(colors: XuveColors) {
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.background,
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: SPACING.xl,
+    },
+    glowCircle: {
+      position: 'absolute',
+      width: 320,
+      height: 320,
+      borderRadius: 160,
+      backgroundColor: colors.primary,
+    },
+    logoRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    xImage: {
+      width: 130,
+      height: 130,
+      marginRight: -6,
+    },
+    tailRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    tailLetter: {
+      fontSize: 84,
+      fontWeight: '300',
+      color: colors.text,
+      letterSpacing: -2,
+      lineHeight: 92,
+    },
+    taglineRow: {
+      flexDirection: 'row',
+      marginTop: SPACING.md,
+      flexWrap: 'wrap',
+      justifyContent: 'center',
+      maxWidth: 320,
+    },
+    taglineLetter: {
+      fontSize: FONT_SIZE.md,
+      color: colors.primary,
+      letterSpacing: 3,
+      fontWeight: '500',
+    },
+    footer: {
+      position: 'absolute',
+      bottom: SPACING.xxl * 2,
+      alignItems: 'center',
+      gap: SPACING.sm,
+    },
+    loadingText: {
+      fontSize: FONT_SIZE.sm,
+      color: colors.textSecondary,
+      letterSpacing: 1,
+    },
+  });
+}
