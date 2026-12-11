@@ -3,10 +3,10 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 import { API_ROUTES } from './api-contract';
+import { BACKEND_URL } from '../config/backend';
 
 const ACCESS_TOKEN_STORAGE_KEY = 'omni_access_token';
-const REQUEST_TIMEOUT_MS = 15000;
-const DEFAULT_BACKEND_URL = 'http://localhost:8001';
+const REQUEST_TIMEOUT_MS = 60000;
 
 type UnauthorizedHandler = () => void | Promise<void>;
 type RetryableRequestConfig = InternalAxiosRequestConfig & {
@@ -23,11 +23,7 @@ function normalizeBaseUrl(rawValue: string): string {
 }
 
 function resolveApiBaseUrl(): string {
-  const configured = process.env.EXPO_PUBLIC_BACKEND_URL;
-  if (configured && configured.trim().length > 0) {
-    return normalizeBaseUrl(configured);
-  }
-  return normalizeBaseUrl(DEFAULT_BACKEND_URL);
+  return normalizeBaseUrl(BACKEND_URL);
 }
 
 async function getStoredAccessToken(): Promise<string | null> {

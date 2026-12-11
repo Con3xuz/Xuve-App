@@ -12,8 +12,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { BACKEND_URL } from '../config/backend';
 
-const DEFAULT_BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || 'http://localhost:8001';
+const DEFAULT_BACKEND_URL = BACKEND_URL;
 const ACCESS_TOKEN_KEY = 'omni_access_token';
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const INITIAL_RECONNECT_DELAY_MS = 1_000;

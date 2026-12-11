@@ -1,7 +1,18 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { View, StyleSheet } from 'react-native';
 import MapView, { Marker, Polyline } from 'react-native-maps';
+import { WebView } from 'react-native-webview';
 import { COLORS, BORDER_RADIUS } from '../constants/theme';
+import {
+  buildLeafletMapHtml,
+  parseMapMessagePayload,
+  type MapLocation,
+  type PinTarget,
+} from './leafletMapHtml';
+
+const GOOGLE_MAPS_KEY = (process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY || '').trim();
+const HAS_GOOGLE_MAPS_KEY =
+  Boolean(GOOGLE_MAPS_KEY) && !GOOGLE_MAPS_KEY.startsWith('pega-aqui');
 
 const MERIDA_CENTER = {
   latitude: 8.5957,
@@ -10,24 +21,16 @@ const MERIDA_CENTER = {
   longitudeDelta: 0.025,
 };
 
-type PinTarget = 'origin' | 'destination';
-
-interface Location {
-  latitude: number;
-  longitude: number;
-  name?: string;
-}
-
 interface OmniMapViewProps {
-  origin?: Location | null;
-  destination?: Location | null;
-  onMapPress?: (location: Location) => void;
-  onOriginDragEnd?: (location: Location) => void;
-  onDestinationDragEnd?: (location: Location) => void;
+  origin?: MapLocation | null;
+  destination?: MapLocation | null;
+  onMapPress?: (location: MapLocation) => void;
+  onOriginDragEnd?: (location: MapLocation) => void;
+  onDestinationDragEnd?: (location: MapLocation) => void;
   activePinTarget?: PinTarget;
   style?: any;
   showUserLocation?: boolean;
-  routeCoordinates?: Location[];
+  routeCoordinates?: MapLocation[];
   userLocation?: { latitude: number; longitude: number } | null;
 }
 
@@ -56,10 +59,37 @@ export default function OmniMapView({
 }: OmniMapViewProps) {
   const mapRef = useRef<MapView>(null);
 
+  const fallbackHtml = useMemo(
+    () =>
+      HAS_GOOGLE_MAPS_KEY
+        ? ''
+        : buildLeafletMapHtml({
+            origin,
+            destination,
+            onOriginDragEnd: Boolean(onOriginDragEnd),
+            onDestinationDragEnd: Boolean(onDestinationDragEnd),
+            activePinTarget,
+            showUserLocation,
+            routeCoordinates,
+            userLocation,
+          }),
+    [
+      activePinTarget,
+      destination,
+      onDestinationDragEnd,
+      onOriginDragEnd,
+      origin,
+      routeCoordinates,
+      showUserLocation,
+      userLocation,
+    ]
+  );
+
   useEffect(() => {
+    if (!HAS_GOOGLE_MAPS_KEY) return;
     const coordinatesToFit = routeCoordinates && routeCoordinates.length > 1
       ? routeCoordinates
-      : [origin, destination].filter(Boolean) as Location[];
+      : [origin, destination].filter(Boolean) as MapLocation[];
 
     if (mapRef.current && coordinatesToFit.length > 1) {
       mapRef.current.fitToCoordinates(coordinatesToFit, {
@@ -88,6 +118,27 @@ export default function OmniMapView({
       }, 800);
     }
   }, [destination, origin, routeCoordinates, userLocation]);
+
+  if (!HAS_GOOGLE_MAPS_KEY) {
+    return (
+      <View style={[styles.mapContainer, style]}>
+        <WebView
+          originWhitelist={['*']}
+          source={{ html: fallbackHtml }}
+          style={styles.nativeMap}
+          javaScriptEnabled
+          domStorageEnabled
+          onMessage={(event) => {
+            const parsed = parseMapMessagePayload(event.nativeEvent.data);
+            if (!parsed) return;
+            if (parsed.type === 'map_press') onMapPress?.(parsed.location);
+            else if (parsed.type === 'origin_drag_end') onOriginDragEnd?.(parsed.location);
+            else if (parsed.type === 'destination_drag_end') onDestinationDragEnd?.(parsed.location);
+          }}
+        />
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.mapContainer, style]}>

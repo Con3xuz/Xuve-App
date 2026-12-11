@@ -98,6 +98,13 @@ export default function LoginScreen() {
           Alert.alert('Google Sign-In', 'Google Play Services no está disponible.');
           return;
         }
+        if (error.code === '10' || String(error.code) === 'DEVELOPER_ERROR') {
+          Alert.alert(
+            'Error de configuración de Google (10)',
+            'El SHA-1 del APK o el package com.xuve.app no coincide con el cliente OAuth de Android en Google Cloud Console.'
+          );
+          return;
+        }
       }
       Alert.alert('No se pudo iniciar sesión', error?.message || 'Error al autenticar con Google');
     } finally {

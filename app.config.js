@@ -12,7 +12,8 @@
 // Las APIs facturables (Places, Directions, Distance Matrix, Geocoding) NO se
 // llaman desde aquí: van por el backend con la llave de servidor.
 
-const MAPS_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY || '';
+const RAW_MAPS_KEY = (process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY || '').trim();
+const MAPS_KEY = RAW_MAPS_KEY && !RAW_MAPS_KEY.startsWith('pega-aqui') ? RAW_MAPS_KEY : '';
 
 export default ({ config }) => ({
   ...config,
@@ -24,16 +25,24 @@ export default ({ config }) => ({
   },
   ios: {
     ...config.ios,
-    config: {
-      ...(config.ios?.config || {}),
-      googleMapsApiKey: MAPS_KEY,
-    },
+    ...(MAPS_KEY
+      ? {
+          config: {
+            ...(config.ios?.config || {}),
+            googleMapsApiKey: MAPS_KEY,
+          },
+        }
+      : {}),
   },
   android: {
     ...config.android,
-    config: {
-      ...(config.android?.config || {}),
-      googleMaps: { apiKey: MAPS_KEY },
-    },
+    ...(MAPS_KEY
+      ? {
+          config: {
+            ...(config.android?.config || {}),
+            googleMaps: { apiKey: MAPS_KEY },
+          },
+        }
+      : {}),
   },
 });
