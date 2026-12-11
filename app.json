@@ -61,7 +61,8 @@
           "cameraPermission": "Permitir acceso a la cámara para tomar fotos de productos."
         }
       ],
-      "@react-native-google-signin/google-signin"
+      "@react-native-google-signin/google-signin",
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true
