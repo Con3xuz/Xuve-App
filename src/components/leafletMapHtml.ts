@@ -135,7 +135,10 @@ html, body, #map { width: 100%; height: 100%; background: #180F0D; }
     });
   }
 
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19 }).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap'
+  }).addTo(map);
 
   if (userLocation) {
     L.circleMarker([userLocation.latitude, userLocation.longitude], {
