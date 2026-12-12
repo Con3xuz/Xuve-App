@@ -9,6 +9,7 @@ export const API_ROUTES = {
     me: '/auth/me',
     logout: '/auth/logout',
     profile: '/auth/profile',
+    switchRole: '/auth/role',
   },
   kyc: {
     submit: '/kyc/submit',

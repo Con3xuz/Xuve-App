@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  RefreshControl, Alert, Switch,
+  RefreshControl, Alert, Switch, Modal, TextInput, ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,6 +22,12 @@ export default function ConductorDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [togglingOnline, setTogglingOnline] = useState(false);
   const [pendingRequests, setPendingRequests] = useState<any[]>([]);
+  const [showPagoMovilModal, setShowPagoMovilModal] = useState(false);
+  const [savingPagoMovil, setSavingPagoMovil] = useState(false);
+  const [pagoMovilBank, setPagoMovilBank] = useState('');
+  const [pagoMovilCedula, setPagoMovilCedula] = useState('');
+  const [pagoMovilPhone, setPagoMovilPhone] = useState(user?.phone || '');
+  const [pagoMovilConfigured, setPagoMovilConfigured] = useState(false);
   const todayEarnings = 0;
   const todayTrips = 0;
 
@@ -87,6 +93,34 @@ export default function ConductorDashboard() {
     setPendingRequests((prev) => prev.filter((r) => r.service_id !== serviceId));
   };
 
+  const openPagoMovilModal = () => {
+    setPagoMovilPhone(pagoMovilPhone || user?.phone || '');
+    setShowPagoMovilModal(true);
+  };
+
+  const savePagoMovil = async () => {
+    if (!pagoMovilBank.trim() || !pagoMovilCedula.trim() || !pagoMovilPhone.trim()) {
+      Alert.alert('Campos requeridos', 'Completa banco, cédula/RIF y teléfono de Pago Móvil.');
+      return;
+    }
+    setSavingPagoMovil(true);
+    try {
+      await api.patch(API_ROUTES.profile.pagoMovil, {
+        pago_movil_bank: pagoMovilBank.trim(),
+        cedula: pagoMovilCedula.trim().toUpperCase(),
+        phone: pagoMovilPhone.trim(),
+      });
+      setPagoMovilConfigured(true);
+      setShowPagoMovilModal(false);
+      await refreshUser();
+      Alert.alert('Pago Móvil guardado', 'Tu cuenta de conductor quedó configurada para recibir transferencias.');
+    } catch (error: any) {
+      Alert.alert('Error', getSafeErrorMessage(error, 'No se pudo guardar Pago Móvil'));
+    } finally {
+      setSavingPagoMovil(false);
+    }
+  };
+
   return (
     <ScrollView
       style={styles.container}
@@ -117,6 +151,26 @@ export default function ConductorDashboard() {
           />
         </View>
       </View>
+
+      {/* Registro / Configuración de cuenta conductor (Pago Móvil) */}
+      <TouchableOpacity style={styles.pagoMovilCard} onPress={openPagoMovilModal}>
+        <View style={styles.pagoMovilIcon}>
+          <Ionicons name="card-outline" size={22} color={colors.primary} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.pagoMovilTitle}>
+            {pagoMovilConfigured ? 'Cuenta Pago Móvil configurada' : 'Configurar cuenta conductor'}
+          </Text>
+          <Text style={styles.pagoMovilSubtitle} numberOfLines={2}>
+            {pagoMovilConfigured
+              ? `${pagoMovilBank} · ${pagoMovilCedula} · ${pagoMovilPhone}`
+              : 'Registra tu Pago Móvil (banco, cédula y teléfono) para recibir transferencias de tus viajes'}
+          </Text>
+        </View>
+        <View style={styles.pagoMovilBadge}>
+          <Text style={styles.pagoMovilBadgeText}>{pagoMovilConfigured ? 'Editar' : 'Configurar'}</Text>
+        </View>
+      </TouchableOpacity>
 
       {/* Map placeholder */}
       <View style={styles.mapPlaceholder}>
@@ -197,6 +251,69 @@ export default function ConductorDashboard() {
           <Text style={styles.quickActionText}>Chat</Text>
         </TouchableOpacity>
       </View>
+
+      {/* Modal de configuración Pago Móvil */}
+      <Modal
+        visible={showPagoMovilModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowPagoMovilModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Configurar Pago Móvil</Text>
+              <TouchableOpacity onPress={() => setShowPagoMovilModal(false)}>
+                <Ionicons name="close" size={24} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalDesc}>
+              Ingresa los datos de tu Pago Móvil donde los clientes o la plataforma te transferirán tus ganancias.
+            </Text>
+
+            <Text style={styles.inputLabel}>Banco</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="Ej. Banesco, Mercantil, Venezuela"
+              placeholderTextColor={colors.textLight}
+              value={pagoMovilBank}
+              onChangeText={setPagoMovilBank}
+            />
+
+            <Text style={styles.inputLabel}>Cédula / RIF</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="Ej. V-12345678"
+              placeholderTextColor={colors.textLight}
+              autoCapitalize="characters"
+              value={pagoMovilCedula}
+              onChangeText={setPagoMovilCedula}
+            />
+
+            <Text style={styles.inputLabel}>Teléfono Pago Móvil</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="Ej. 04121234567"
+              placeholderTextColor={colors.textLight}
+              keyboardType="phone-pad"
+              value={pagoMovilPhone}
+              onChangeText={setPagoMovilPhone}
+            />
+
+            <TouchableOpacity
+              style={[styles.saveBtn, savingPagoMovil && { opacity: 0.7 }]}
+              disabled={savingPagoMovil}
+              onPress={savePagoMovil}
+            >
+              {savingPagoMovil ? (
+                <ActivityIndicator size="small" color={colors.textOnPrimary} />
+              ) : (
+                <Text style={styles.saveBtnText}>GUARDAR PAGO MÓVIL</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -237,5 +354,20 @@ function makeStyles(colors: XuveColors) {
     quickActionsRow:  { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
     quickAction:      { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, paddingVertical: SPACING.md },
     quickActionText:  { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary },
+    pagoMovilCard:    { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.primary + '40', padding: SPACING.md, marginBottom: SPACING.md },
+    pagoMovilIcon:    { width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary + '1A', alignItems: 'center', justifyContent: 'center' },
+    pagoMovilTitle:   { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.text },
+    pagoMovilSubtitle:{ fontSize: FONT_SIZE.xs, color: colors.textSecondary, marginTop: 2 },
+    pagoMovilBadge:   { backgroundColor: colors.primary + '20', paddingHorizontal: 10, paddingVertical: 6, borderRadius: BORDER_RADIUS.full },
+    pagoMovilBadgeText:{ fontSize: FONT_SIZE.xs, fontWeight: '700', color: colors.primary },
+    modalOverlay:     { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
+    modalContent:     { backgroundColor: colors.surface, borderTopLeftRadius: BORDER_RADIUS.xxl, borderTopRightRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, paddingBottom: SPACING.xl },
+    modalHeader:      { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.sm },
+    modalTitle:       { fontSize: FONT_SIZE.lg, fontWeight: '700', color: colors.text },
+    modalDesc:        { fontSize: FONT_SIZE.sm, color: colors.textSecondary, marginBottom: SPACING.md, lineHeight: 20 },
+    inputLabel:       { fontSize: FONT_SIZE.xs, fontWeight: '600', color: colors.textSecondary, marginBottom: 4, marginTop: SPACING.sm },
+    textInput:        { backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: BORDER_RADIUS.lg, paddingHorizontal: SPACING.md, paddingVertical: 12, color: colors.text, fontSize: FONT_SIZE.md },
+    saveBtn:          { backgroundColor: colors.primary, borderRadius: BORDER_RADIUS.lg, paddingVertical: 14, alignItems: 'center', marginTop: SPACING.lg },
+    saveBtnText:      { color: colors.textOnPrimary, fontSize: FONT_SIZE.md, fontWeight: '700', letterSpacing: 0.5 },
   });
 }

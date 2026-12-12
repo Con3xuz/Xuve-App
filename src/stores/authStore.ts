@@ -15,19 +15,13 @@ interface AuthState {
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  
+  roleChosen: boolean;
+
   // Actions
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: (idToken: string) => Promise<void>;
-  register: (data: {
-    email: string;
-    password: string;
-    name: string;
-    phone: string;
-    role?: 'cliente' | 'conductor';
-    cedula?: string;
-    pago_movil_bank?: string;
-  }) => Promise<{ message: string }>;
+  register: (data: { email: string; password: string; name: string; phone: string }) => Promise<{ message: string }>;
+  switchRole: (role: 'cliente' | 'conductor') => Promise<void>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
   updateUser: (user: User) => void;
@@ -40,13 +34,14 @@ export const useAuthStore = create<AuthState>((set) => ({
   token: null,
   isLoading: true,
   isAuthenticated: false,
+  roleChosen: false,
 
   login: async (email: string, password: string) => {
     try {
       const response = await api.post(API_ROUTES.auth.login, { email, password });
       const { user, token } = response.data;
       await setSessionTokens(token);
-      set({ user, token, isAuthenticated: true, isLoading: false });
+      set({ user, token, isAuthenticated: true, isLoading: false, roleChosen: false });
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión', {
@@ -63,7 +58,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       const response = await api.post(API_ROUTES.auth.googleSession, { session_id: idToken });
       const { user, token } = response.data;
       await setSessionTokens(token);
-      set({ user, token, isAuthenticated: true, isLoading: false });
+      set({ user, token, isAuthenticated: true, isLoading: false, roleChosen: false });
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión con Google', {
@@ -81,9 +76,6 @@ export const useAuthStore = create<AuthState>((set) => ({
         password: data.password,
         name: data.name,
         phone: data.phone,
-        role: data.role ?? 'cliente',
-        ...(data.cedula ? { cedula: data.cedula } : {}),
-        ...(data.pago_movil_bank ? { pago_movil_bank: data.pago_movil_bank } : {}),
       };
       const response = await api.post(API_ROUTES.auth.register, payload);
       const maybeUser = response.data?.user;
@@ -107,6 +99,19 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
+  switchRole: async (role: 'cliente' | 'conductor') => {
+    try {
+      const response = await api.post(API_ROUTES.auth.switchRole, { role });
+      const { user, token } = response.data;
+      if (token) {
+        await setSessionTokens(token);
+      }
+      set({ user, token: token ?? null, roleChosen: true });
+    } catch (error: unknown) {
+      throw new Error(getSafeErrorMessage(error, 'No se pudo cambiar el modo'));
+    }
+  },
+
   logout: async () => {
     try {
       await api.post(API_ROUTES.auth.logout);
@@ -114,7 +119,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       // Ignore errors
     }
     await removeToken();
-    set({ user: null, token: null, isAuthenticated: false, isLoading: false });
+    set({ user: null, token: null, isAuthenticated: false, isLoading: false, roleChosen: false });
   },
 
   checkAuth: async () => {

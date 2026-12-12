@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, View, Animated, Text, TouchableOpacity, ScrollView } from 'react-native';
+import { StyleSheet, View, Animated, Text, TouchableOpacity, ScrollView, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../src/stores/authStore';
@@ -117,28 +117,116 @@ function RoleDashboard({ role }: { role: string }) {
   }
 }
 
-// --- Barra DEV de previsualización de rol ---
-function DevRoleBar({ activeRole, onSelect }: { activeRole: string; onSelect: (role: string) => void }) {
+function RoleSelectorScreen({
+  switching,
+  onSelectRole,
+}: {
+  switching: boolean;
+  onSelectRole: (role: 'cliente' | 'conductor') => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+
+  return (
+    <ScrollView contentContainerStyle={styles.selectorContainer} showsVerticalScrollIndicator={false}>
+      <Text style={styles.selectorEyebrow}>BIENVENIDO A XUVE</Text>
+      <Text style={styles.selectorTitle}>¿Cómo deseas ingresar?</Text>
+      <Text style={styles.selectorSubtitle}>
+        Elige tu modo de uso. Podrás cambiar entre Cliente y Conductor cuando quieras.
+      </Text>
+
+      <TouchableOpacity
+        style={styles.selectorCard}
+        disabled={switching}
+        onPress={() => onSelectRole('cliente')}
+      >
+        <View style={[styles.selectorIcon, { backgroundColor: colors.primary + '1A' }]}>
+          <Ionicons name="person" size={28} color={colors.primary} />
+        </View>
+        <View style={styles.selectorCardBody}>
+          <Text style={styles.selectorCardTitle}>Cliente</Text>
+          <Text style={styles.selectorCardDesc}>Solicita viajes, envíos y consulta tu historial</Text>
+        </View>
+        {switching ? (
+          <ActivityIndicator size="small" color={colors.primary} />
+        ) : (
+          <Ionicons name="chevron-forward" size={20} color={colors.textSecondary} />
+        )}
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={styles.selectorCard}
+        disabled={switching}
+        onPress={() => onSelectRole('conductor')}
+      >
+        <View style={[styles.selectorIcon, { backgroundColor: colors.primary + '1A' }]}>
+          <Ionicons name="car" size={28} color={colors.primary} />
+        </View>
+        <View style={styles.selectorCardBody}>
+          <Text style={styles.selectorCardTitle}>Conductor</Text>
+          <Text style={styles.selectorCardDesc}>Configura tu Pago Móvil y recibe solicitudes de viaje</Text>
+        </View>
+        {switching ? (
+          <ActivityIndicator size="small" color={colors.primary} />
+        ) : (
+          <Ionicons name="chevron-forward" size={20} color={colors.textSecondary} />
+        )}
+      </TouchableOpacity>
+
+      <View style={[styles.selectorCard, styles.selectorCardDisabled]}>
+        <View style={[styles.selectorIcon, { backgroundColor: colors.border }]}>
+          <Ionicons name="bicycle" size={28} color={colors.textLight} />
+        </View>
+        <View style={styles.selectorCardBody}>
+          <View style={styles.selectorTitleRow}>
+            <Text style={[styles.selectorCardTitle, { color: colors.textLight }]}>Repartidor</Text>
+            <View style={styles.maintenancePill}>
+              <Text style={styles.maintenancePillText}>En mantenimiento</Text>
+            </View>
+          </View>
+          <Text style={styles.selectorCardDesc}>Módulo en mantenimiento temporalmente</Text>
+        </View>
+      </View>
+    </ScrollView>
+  );
+}
+
+// --- Selector rápido de modo (Cliente / Conductor) ---
+function ModeSwitcherBar({
+  activeRole,
+  switching,
+  onSelect,
+}: {
+  activeRole: string;
+  switching: boolean;
+  onSelect: (role: 'cliente' | 'conductor') => void;
+}) {
   const { colors } = useTheme();
   const bar = useMemo(() => makeBar(colors), [colors]);
 
   return (
     <View style={bar.container}>
-      <Text style={bar.label}>DEV</Text>
+      <Text style={bar.label}>MODO</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={bar.scroll}>
-        {DEV_ROLES.map((r) => {
-          const active = activeRole === r.id;
+        {(['cliente', 'conductor'] as const).map((r) => {
+          const active = activeRole === r;
+          const label = r === 'cliente' ? 'Cliente' : 'Conductor';
+          const icon = r === 'cliente' ? 'person' : 'car';
           return (
             <TouchableOpacity
-              key={r.id}
-              style={[bar.chip, active && { backgroundColor: r.color + '25', borderColor: r.color }]}
-              onPress={() => onSelect(r.id)}
+              key={r}
+              disabled={switching}
+              style={[bar.chip, active && { backgroundColor: colors.primary + '25', borderColor: colors.primary }]}
+              onPress={() => {
+                if (!active) onSelect(r);
+              }}
             >
-              <Ionicons name={r.icon as any} size={12} color={active ? r.color : colors.textLight} />
-              <Text style={[bar.chipText, active && { color: r.color }]}>{r.label}</Text>
+              <Ionicons name={icon} size={12} color={active ? colors.primary : colors.textLight} />
+              <Text style={[bar.chipText, active && { color: colors.primary }]}>{label}</Text>
             </TouchableOpacity>
           );
         })}
+        {switching && <ActivityIndicator size="small" color={colors.primary} style={{ marginLeft: 8 }} />}
       </ScrollView>
     </View>
   );
@@ -146,24 +234,39 @@ function DevRoleBar({ activeRole, onSelect }: { activeRole: string; onSelect: (r
 
 export default function HomeScreen() {
   const userRole = useAuthStore((s) => s.user?.role ?? 'cliente');
+  const roleChosen = useAuthStore((s) => s.roleChosen);
+  const switchRole = useAuthStore((s) => s.switchRole);
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const [previewRole, setPreviewRole] = useState<string | null>(null);
-  const effectiveRole = previewRole ?? userRole;
+  const [switching, setSwitching] = useState(false);
+
+  const handleSelectRole = async (role: 'cliente' | 'conductor') => {
+    setSwitching(true);
+    try {
+      await switchRole(role);
+    } catch (error: any) {
+      Alert.alert('Error', error?.message || 'No se pudo cambiar el rol');
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      {/* Barra DEV — se elimina automáticamente en builds de producción */}
-      {__DEV__ && (
-        <DevRoleBar
-          activeRole={effectiveRole}
-          onSelect={(role) => setPreviewRole(role === userRole ? null : role)}
-        />
+      {!roleChosen ? (
+        <RoleSelectorScreen switching={switching} onSelectRole={handleSelectRole} />
+      ) : (
+        <>
+          <ModeSwitcherBar
+            activeRole={userRole}
+            switching={switching}
+            onSelect={handleSelectRole}
+          />
+          <Suspense fallback={<DashboardSkeleton />}>
+            <RoleDashboard role={userRole} />
+          </Suspense>
+        </>
       )}
-
-      <Suspense fallback={<DashboardSkeleton />}>
-        <RoleDashboard role={effectiveRole} />
-      </Suspense>
     </SafeAreaView>
   );
 }
@@ -211,6 +314,83 @@ function makeStyles(colors: XuveColors) { return StyleSheet.create({
     fontSize: FONT_SIZE.md,
     color: colors.textSecondary,
     lineHeight: 22,
+  },
+  selectorContainer: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.xl,
+  },
+  selectorEyebrow: {
+    fontSize: FONT_SIZE.xs,
+    fontWeight: '700',
+    letterSpacing: 2,
+    color: colors.primary,
+    marginBottom: SPACING.xs,
+  },
+  selectorTitle: {
+    fontSize: FONT_SIZE.xxl,
+    fontWeight: 'bold',
+    color: colors.text,
+  },
+  selectorSubtitle: {
+    fontSize: FONT_SIZE.md,
+    color: colors.textSecondary,
+    marginTop: SPACING.xs,
+    marginBottom: SPACING.xl,
+    lineHeight: 21,
+  },
+  selectorCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+    backgroundColor: colors.surface,
+    borderRadius: BORDER_RADIUS.xxl,
+    padding: SPACING.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginBottom: SPACING.md,
+  },
+  selectorCardDisabled: {
+    opacity: 0.6,
+  },
+  selectorIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectorCardBody: {
+    flex: 1,
+  },
+  selectorTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    flexWrap: 'wrap',
+  },
+  selectorCardTitle: {
+    fontSize: FONT_SIZE.lg,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  selectorCardDesc: {
+    fontSize: FONT_SIZE.sm,
+    color: colors.textSecondary,
+    marginTop: 4,
+    lineHeight: 18,
+  },
+  maintenancePill: {
+    backgroundColor: colors.border,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: BORDER_RADIUS.full,
+  },
+  maintenancePillText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
 }); }
 
