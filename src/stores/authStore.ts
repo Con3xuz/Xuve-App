@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import api, {
   setSessionTokens,
   removeToken,
@@ -9,6 +10,21 @@ import api, {
 import { API_ROUTES } from '../lib/api-contract';
 import type { User } from '../entities/user';
 import { getSafeErrorMessage } from '../utils/security';
+
+const ROLE_CHOSEN_KEY_PREFIX = 'xuve_role_chosen_';
+
+async function resolveRoleChosen(user: User | null | undefined): Promise<boolean> {
+  if (!user?.user_id) return false;
+  if (user.role && user.role !== 'cliente') {
+    return true;
+  }
+  try {
+    const saved = await AsyncStorage.getItem(`${ROLE_CHOSEN_KEY_PREFIX}${user.user_id}`);
+    return saved === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface AuthState {
   user: User | null;
@@ -41,7 +57,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       const response = await api.post(API_ROUTES.auth.login, { email, password });
       const { user, token } = response.data;
       await setSessionTokens(token);
-      set({ user, token, isAuthenticated: true, isLoading: false, roleChosen: false });
+      const roleChosen = await resolveRoleChosen(user);
+      set({ user, token, isAuthenticated: true, isLoading: false, roleChosen });
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión', {
@@ -58,7 +75,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       const response = await api.post(API_ROUTES.auth.googleSession, { session_id: idToken });
       const { user, token } = response.data;
       await setSessionTokens(token);
-      set({ user, token, isAuthenticated: true, isLoading: false, roleChosen: false });
+      const roleChosen = await resolveRoleChosen(user);
+      set({ user, token, isAuthenticated: true, isLoading: false, roleChosen });
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión con Google', {
@@ -106,9 +124,12 @@ export const useAuthStore = create<AuthState>((set) => ({
       if (token) {
         await setSessionTokens(token);
       }
+      if (user?.user_id) {
+        await AsyncStorage.setItem(`${ROLE_CHOSEN_KEY_PREFIX}${user.user_id}`, '1').catch(() => {});
+      }
       set({ user, token: token ?? null, roleChosen: true });
     } catch (error: unknown) {
-      throw new Error(getSafeErrorMessage(error, 'No se pudo cambiar el modo'));
+      throw new Error(getSafeErrorMessage(error, 'No se pudo configurar el rol'));
     }
   },
 
@@ -135,11 +156,13 @@ export const useAuthStore = create<AuthState>((set) => ({
       }
 
       const response = await api.get(API_ROUTES.auth.me);
+      const roleChosen = await resolveRoleChosen(response.data);
       set({
         user: response.data,
         token,
         isAuthenticated: true,
-        isLoading: false
+        isLoading: false,
+        roleChosen,
       });
     } catch {
       await removeToken();

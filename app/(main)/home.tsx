@@ -10,16 +10,6 @@ import { useTheme } from '../../src/context/ThemeContext';
 const ClienteDashboard    = React.lazy(() => import('../../src/screens/ClienteDashboard'));
 const ConductorDashboard  = React.lazy(() => import('../../src/screens/ConductorDashboard'));
 
-// --- DEV: roles disponibles para previsualizar ---
-const DEV_ROLES = [
-  { id: 'cliente',    label: 'Cliente',    icon: 'person',     color: '#EE921A' },
-  { id: 'conductor',  label: 'Conductor',  icon: 'car',        color: '#EE921A' },
-  { id: 'repartidor', label: 'Repartidor', icon: 'bicycle',    color: '#2EA2E5' },
-  { id: 'comercio',   label: 'Negocio',    icon: 'storefront', color: '#8B5CF6' },
-  { id: 'medico',     label: 'Médico',     icon: 'medical',    color: '#2EA2E5' },
-  { id: 'rent_owner', label: 'Rent',       icon: 'key',        color: '#8E71D6' },
-] as const;
-
 // --- Skeleton animado on-brand ---
 function DashboardSkeleton() {
   const { colors } = useTheme();
@@ -132,7 +122,7 @@ function RoleSelectorScreen({
       <Text style={styles.selectorEyebrow}>BIENVENIDO A XUVE</Text>
       <Text style={styles.selectorTitle}>¿Cómo deseas ingresar?</Text>
       <Text style={styles.selectorSubtitle}>
-        Elige tu modo de uso. Podrás cambiar entre Cliente y Conductor cuando quieras.
+        Elige el rol de tu cuenta. Esta elección quedará guardada para tus próximos inicios de sesión.
       </Text>
 
       <TouchableOpacity
@@ -191,47 +181,6 @@ function RoleSelectorScreen({
   );
 }
 
-// --- Selector rápido de modo (Cliente / Conductor) ---
-function ModeSwitcherBar({
-  activeRole,
-  switching,
-  onSelect,
-}: {
-  activeRole: string;
-  switching: boolean;
-  onSelect: (role: 'cliente' | 'conductor') => void;
-}) {
-  const { colors } = useTheme();
-  const bar = useMemo(() => makeBar(colors), [colors]);
-
-  return (
-    <View style={bar.container}>
-      <Text style={bar.label}>MODO</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={bar.scroll}>
-        {(['cliente', 'conductor'] as const).map((r) => {
-          const active = activeRole === r;
-          const label = r === 'cliente' ? 'Cliente' : 'Conductor';
-          const icon = r === 'cliente' ? 'person' : 'car';
-          return (
-            <TouchableOpacity
-              key={r}
-              disabled={switching}
-              style={[bar.chip, active && { backgroundColor: colors.primary + '25', borderColor: colors.primary }]}
-              onPress={() => {
-                if (!active) onSelect(r);
-              }}
-            >
-              <Ionicons name={icon} size={12} color={active ? colors.primary : colors.textLight} />
-              <Text style={[bar.chipText, active && { color: colors.primary }]}>{label}</Text>
-            </TouchableOpacity>
-          );
-        })}
-        {switching && <ActivityIndicator size="small" color={colors.primary} style={{ marginLeft: 8 }} />}
-      </ScrollView>
-    </View>
-  );
-}
-
 export default function HomeScreen() {
   const userRole = useAuthStore((s) => s.user?.role ?? 'cliente');
   const roleChosen = useAuthStore((s) => s.roleChosen);
@@ -245,7 +194,7 @@ export default function HomeScreen() {
     try {
       await switchRole(role);
     } catch (error: any) {
-      Alert.alert('Error', error?.message || 'No se pudo cambiar el rol');
+      Alert.alert('Error', error?.message || 'No se pudo configurar el rol');
     } finally {
       setSwitching(false);
     }
@@ -256,16 +205,9 @@ export default function HomeScreen() {
       {!roleChosen ? (
         <RoleSelectorScreen switching={switching} onSelectRole={handleSelectRole} />
       ) : (
-        <>
-          <ModeSwitcherBar
-            activeRole={userRole}
-            switching={switching}
-            onSelect={handleSelectRole}
-          />
-          <Suspense fallback={<DashboardSkeleton />}>
-            <RoleDashboard role={userRole} />
-          </Suspense>
-        </>
+        <Suspense fallback={<DashboardSkeleton />}>
+          <RoleDashboard role={userRole} />
+        </Suspense>
       )}
     </SafeAreaView>
   );
