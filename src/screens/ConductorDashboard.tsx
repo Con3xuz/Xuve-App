@@ -153,11 +153,15 @@ export default function ConductorDashboard() {
     setTogglingOnline(true);
     try {
       if (!isOnline) {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        let coords = { latitude: 0, longitude: 0 };
-        if (status === 'granted') {
-          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-          coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+        let coords = { latitude: 9.3665, longitude: -70.4368 };
+        try {
+          const { status } = await Location.requestForegroundPermissionsAsync();
+          if (status === 'granted') {
+            const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+            coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+          }
+        } catch {
+          // Fallback to default Trujillo coordinates if GPS fails
         }
         await api.post(API_ROUTES.services.providerAvailability, { is_available: true, location: coords });
         setIsOnline(true);
@@ -171,6 +175,7 @@ export default function ConductorDashboard() {
     } catch (error: any) {
       Alert.alert('Error', getSafeErrorMessage(error, 'Error al cambiar estado', {
         400: 'No se pudo actualizar tu disponibilidad.',
+        402: 'Se requiere suscripción activa para conectarse.',
         403: 'Tu cuenta no tiene permisos para esta acción.',
         422: 'Revisa tu ubicación e inténtalo de nuevo.',
       }));
