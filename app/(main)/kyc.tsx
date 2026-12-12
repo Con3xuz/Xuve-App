@@ -234,7 +234,7 @@ export default function KYCScreen() {
         <View style={styles.stepContent}>
           <Text style={styles.stepTitle}>Datos Personales</Text>
           <FormField label="Numero de Cedula *" placeholder="V-12345678" value={form.cedula_number} onChange={v => updateField('cedula_number', v)} />
-          <FormField label="Direccion" placeholder="Av. Las Americas, Merida" value={form.address} onChange={v => updateField('address', v)} />
+          <FormField label="Direccion" placeholder="Av. Bolívar, Trujillo" value={form.address} onChange={v => updateField('address', v)} />
           <InfoBox text="Las fotos de cedula y selfie se solicitaran despues de la aprobacion inicial" />
         </View>
       );

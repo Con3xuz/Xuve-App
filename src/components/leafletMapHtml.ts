@@ -1,6 +1,6 @@
-export const MERIDA_CENTER = {
-  latitude: 8.5957,
-  longitude: -71.1437,
+export const DEFAULT_CENTER = {
+  latitude: 9.3665,
+  longitude: -70.4368,
 };
 
 export const MAP_MESSAGE_SOURCE = 'omni-map';
@@ -74,8 +74,8 @@ export function buildLeafletMapHtml({
   routeCoordinates,
   userLocation,
 }: LeafletMapHtmlParams): string {
-  const centerLat = origin?.latitude || userLocation?.latitude || MERIDA_CENTER.latitude;
-  const centerLng = origin?.longitude || userLocation?.longitude || MERIDA_CENTER.longitude;
+  const centerLat = origin?.latitude || userLocation?.latitude || DEFAULT_CENTER.latitude;
+  const centerLng = origin?.longitude || userLocation?.longitude || DEFAULT_CENTER.longitude;
   const zoom = origin && destination ? 13 : origin || destination ? 15 : 14;
   const routePoints =
     routeCoordinates && routeCoordinates.length > 1

@@ -43,14 +43,14 @@ interface LocationSearchInputProps {
 }
 
 const COMMON_PLACES: LocationSuggestion[] = [
-  { id: 'preset:c1', placeId: 'preset:c1', mainText: 'Plaza Bolivar', secondaryText: 'Centro, Merida', source: 'preset' },
-  { id: 'preset:c2', placeId: 'preset:c2', mainText: 'Terminal de Pasajeros', secondaryText: 'Las Americas, Merida', source: 'preset' },
-  { id: 'preset:c3', placeId: 'preset:c3', mainText: 'ULA', secondaryText: 'Centro, Merida', source: 'preset' },
-  { id: 'preset:c4', placeId: 'preset:c4', mainText: 'Aeropuerto de Merida', secondaryText: 'Ejido, Merida', source: 'preset' },
-  { id: 'preset:c5', placeId: 'preset:c5', mainText: 'HULA', secondaryText: 'Av. Andres Bello, Merida', source: 'preset' },
-  { id: 'preset:c6', placeId: 'preset:c6', mainText: 'Alto Prado', secondaryText: 'Av. Las Americas, Merida', source: 'preset' },
-  { id: 'preset:c7', placeId: 'preset:c7', mainText: 'Teleferico de Merida', secondaryText: 'Barinitas, Merida', source: 'preset' },
-  { id: 'preset:c8', placeId: 'preset:c8', mainText: 'Pie del Llano', secondaryText: 'Sector Pie del Llano', source: 'preset' },
+  { id: 'preset:c1', placeId: 'preset:c1', mainText: 'Plaza Bolívar de Trujillo', secondaryText: 'Centro, Trujillo', source: 'preset' },
+  { id: 'preset:c2', placeId: 'preset:c2', mainText: 'Terminal de Pasajeros de Trujillo', secondaryText: 'La Plazuela, Trujillo', source: 'preset' },
+  { id: 'preset:c3', placeId: 'preset:c3', mainText: 'Hospital José Gregorio Hernández', secondaryText: 'Av. Mendoza, Trujillo', source: 'preset' },
+  { id: 'preset:c4', placeId: 'preset:c4', mainText: 'Monumento a la Virgen de la Paz', secondaryText: 'Peña de la Virgen, Trujillo', source: 'preset' },
+  { id: 'preset:c5', placeId: 'preset:c5', mainText: 'Valera Centro', secondaryText: 'Av. Bolívar, Valera', source: 'preset' },
+  { id: 'preset:c6', placeId: 'preset:c6', mainText: 'Terminal de Pasajeros de Valera', secondaryText: 'Las Acacias, Valera', source: 'preset' },
+  { id: 'preset:c7', placeId: 'preset:c7', mainText: 'C.C. Plaza Valera', secondaryText: 'Valera, Trujillo', source: 'preset' },
+  { id: 'preset:c8', placeId: 'preset:c8', mainText: 'Boconó Centro', secondaryText: 'Boconó, Trujillo', source: 'preset' },
 ];
 
 const MY_LOCATION_ID = 'my_location';
