@@ -53,6 +53,9 @@ export default function ProfileScreen() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [editForm, setEditForm] = useState({ name: user?.name || '', phone: user?.phone || '' });
   const [saving, setSaving] = useState(false);
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [paymentForm, setPaymentForm] = useState({ bank: '', cedula: '', phone: user?.phone || '' });
+  const [savingPayment, setSavingPayment] = useState(false);
 
   const roleInfo = ROLE_INFO[user?.role || 'cliente'] || ROLE_INFO.cliente;
   const kycInfo = KYC_STATUS[user?.kyc_status || 'none'] || KYC_STATUS.none;
@@ -98,6 +101,42 @@ export default function ProfileScreen() {
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openPaymentModal = () => {
+    setPaymentForm((prev) => ({
+      ...prev,
+      phone: prev.phone || user?.phone || '',
+    }));
+    setShowPaymentModal(true);
+  };
+
+  const handleSavePagoMovil = async () => {
+    if (!paymentForm.bank.trim() || !paymentForm.cedula.trim() || !paymentForm.phone.trim()) {
+      Alert.alert('Campos requeridos', 'Completa banco, cédula/RIF y teléfono de Pago Móvil.');
+      return;
+    }
+    setSavingPayment(true);
+    try {
+      await api.patch(API_ROUTES.profile.pagoMovil, {
+        pago_movil_bank: paymentForm.bank.trim(),
+        cedula: paymentForm.cedula.trim().toUpperCase(),
+        phone: paymentForm.phone.trim(),
+      });
+      await refreshUser();
+      setShowPaymentModal(false);
+      Alert.alert('Listo', 'Pago Móvil guardado correctamente');
+    } catch (e: any) {
+      Alert.alert(
+        'Error',
+        getSafeErrorMessage(e, 'No se pudo guardar Pago Móvil', {
+          401: 'Tu sesión expiró. Inicia sesión nuevamente.',
+          422: 'Revisa los datos e inténtalo de nuevo.',
+        })
+      );
+    } finally {
+      setSavingPayment(false);
     }
   };
 
@@ -189,6 +228,7 @@ export default function ProfileScreen() {
         {/* Menu Section 1 */}
         <View style={styles.menuSection}>
           <MenuItem icon="person-outline" label="Editar Perfil" onPress={openEditModal} />
+          <MenuItem icon="card-outline" label="Métodos de Pago" onPress={openPaymentModal} rightText="Pago Móvil" />
           <MenuItem icon="shield-checkmark-outline" label="Verificacion KYC" onPress={() => router.push('/(main)/kyc')} rightText="En mantenimiento" />
           <MenuItem icon="time-outline" label="Historial de Servicios" onPress={() => router.push('/(main)/service-history')} />
         </View>
@@ -277,6 +317,56 @@ export default function ProfileScreen() {
               title={saving ? 'Guardando...' : 'GUARDAR CAMBIOS'}
               onPress={handleSaveProfile}
               loading={saving}
+              style={{ marginTop: SPACING.lg }}
+            />
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Métodos de Pago (Pago Móvil) Modal */}
+      <Modal visible={showPaymentModal} animationType="slide" transparent onRequestClose={() => setShowPaymentModal(false)}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior="padding" keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Métodos de Pago · Pago Móvil</Text>
+              <TouchableOpacity onPress={() => setShowPaymentModal(false)}>
+                <Ionicons name="close" size={24} color={colors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.inputLabel}>Banco</Text>
+            <TextInput
+              style={styles.input}
+              value={paymentForm.bank}
+              onChangeText={(t) => setPaymentForm(p => ({ ...p, bank: t }))}
+              placeholder="Ej. Banesco, Mercantil, Venezuela"
+              placeholderTextColor={colors.textLight}
+            />
+
+            <Text style={styles.inputLabel}>Cédula / RIF</Text>
+            <TextInput
+              style={styles.input}
+              value={paymentForm.cedula}
+              onChangeText={(t) => setPaymentForm(p => ({ ...p, cedula: t }))}
+              placeholder="Ej. V-12345678"
+              placeholderTextColor={colors.textLight}
+              autoCapitalize="characters"
+            />
+
+            <Text style={styles.inputLabel}>Teléfono Pago Móvil</Text>
+            <TextInput
+              style={styles.input}
+              value={paymentForm.phone}
+              onChangeText={(t) => setPaymentForm(p => ({ ...p, phone: t }))}
+              placeholder="Ej. 04121234567"
+              placeholderTextColor={colors.textLight}
+              keyboardType="phone-pad"
+            />
+
+            <Button
+              title={savingPayment ? 'Guardando...' : 'GUARDAR PAGO MÓVIL'}
+              onPress={handleSavePagoMovil}
+              loading={savingPayment}
               style={{ marginTop: SPACING.lg }}
             />
           </View>
