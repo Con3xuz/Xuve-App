@@ -189,7 +189,7 @@ export default function ProfileScreen() {
         {/* Menu Section 1 */}
         <View style={styles.menuSection}>
           <MenuItem icon="person-outline" label="Editar Perfil" onPress={openEditModal} />
-          <MenuItem icon="shield-checkmark-outline" label="Verificacion KYC" onPress={() => router.push('/(main)/kyc')} rightText={kycInfo.label} />
+          <MenuItem icon="shield-checkmark-outline" label="Verificacion KYC" onPress={() => router.push('/(main)/kyc')} rightText="En mantenimiento" />
           <MenuItem icon="time-outline" label="Historial de Servicios" onPress={() => router.push('/(main)/service-history')} />
         </View>
 

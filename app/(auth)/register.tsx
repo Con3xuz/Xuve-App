@@ -18,11 +18,9 @@ import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../../src/co
 import { useTheme } from '../../src/context/ThemeContext';
 
 const ROLES = [
-  { id: 'cliente', label: 'Cliente', icon: 'person', desc: 'Solicita servicios' },
-  { id: 'conductor', label: 'Conductor', icon: 'car', desc: 'Conduce y gana' },
-  { id: 'repartidor', label: 'Repartidor', icon: 'bicycle', desc: 'Entrega pedidos' },
-  { id: 'comercio', label: 'Comercio', icon: 'storefront', desc: 'Vende productos' },
-  { id: 'medico', label: 'Médico', icon: 'medical', desc: 'Recetas digitales' },
+  { id: 'cliente', label: 'Cliente', icon: 'person', desc: 'Solicita servicios', maintenance: false },
+  { id: 'conductor', label: 'Conductor', icon: 'car', desc: 'Conduce y gana', maintenance: false },
+  { id: 'repartidor', label: 'Repartidor', icon: 'bicycle', desc: 'En mantenimiento', maintenance: true },
 ];
 
 export default function RegisterScreen() {
@@ -35,6 +33,8 @@ export default function RegisterScreen() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [pagoMovilBank, setPagoMovilBank] = useState('');
+  const [cedula, setCedula] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -61,6 +61,14 @@ export default function RegisterScreen() {
     if (password !== confirmPassword) {
       newErrors.confirmPassword = 'Las contraseñas no coinciden';
     }
+    if (selectedRole === 'conductor') {
+      if (!pagoMovilBank.trim()) {
+        newErrors.pagoMovilBank = 'El banco de Pago Móvil es requerido';
+      }
+      if (!cedula.trim() || cedula.trim().length < 6) {
+        newErrors.cedula = 'Ingresa tu cédula o RIF (mínimo 6 caracteres)';
+      }
+    }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -74,6 +82,13 @@ export default function RegisterScreen() {
         email: email.trim().toLowerCase(),
         phone: phone.trim(),
         password,
+        role: selectedRole === 'conductor' ? 'conductor' : 'cliente',
+        ...(selectedRole === 'conductor'
+          ? {
+              pago_movil_bank: pagoMovilBank.trim(),
+              cedula: cedula.trim().toUpperCase(),
+            }
+          : {}),
       });
       if (Platform.OS === 'web') {
         window.alert(`Registro recibido\n\n${result.message}`);
@@ -112,21 +127,43 @@ export default function RegisterScreen() {
         {ROLES.map((role) => (
           <TouchableOpacity
             key={role.id}
+            disabled={role.maintenance}
             style={[
               styles.roleCard,
               selectedRole === role.id && styles.roleCardActive,
+              role.maintenance && styles.roleCardDisabled,
             ]}
-            onPress={() => setSelectedRole(role.id)}
+            onPress={() => {
+              if (!role.maintenance) setSelectedRole(role.id);
+            }}
           >
             <Ionicons
               name={role.icon as any}
               size={24}
-              color={selectedRole === role.id ? colors.primary : colors.textSecondary}
+              color={
+                role.maintenance
+                  ? colors.textLight
+                  : selectedRole === role.id
+                    ? colors.primary
+                    : colors.textSecondary
+              }
             />
-            <Text style={[styles.roleLabel, selectedRole === role.id && styles.roleLabelActive]}>
+            <Text
+              style={[
+                styles.roleLabel,
+                selectedRole === role.id && styles.roleLabelActive,
+                role.maintenance && styles.roleLabelDisabled,
+              ]}
+            >
               {role.label}
             </Text>
-            <Text style={styles.roleDesc}>{role.desc}</Text>
+            {role.maintenance ? (
+              <View style={styles.maintenanceBadge}>
+                <Text style={styles.maintenanceBadgeText}>En mantenimiento</Text>
+              </View>
+            ) : (
+              <Text style={styles.roleDesc}>{role.desc}</Text>
+            )}
           </TouchableOpacity>
         ))}
       </View>
@@ -180,7 +217,7 @@ export default function RegisterScreen() {
           error={errors.email}
         />
         <Input
-          label="Teléfono"
+          label={selectedRole === 'conductor' ? 'Teléfono (Pago Móvil)' : 'Teléfono'}
           placeholder="+58 412 123 4567"
           value={phone}
           onChangeText={setPhone}
@@ -188,6 +225,35 @@ export default function RegisterScreen() {
           icon="call-outline"
           error={errors.phone}
         />
+        {selectedRole === 'conductor' && (
+          <View style={styles.pagoMovilSection}>
+            <View style={styles.pagoMovilHeader}>
+              <Ionicons name="card-outline" size={18} color={colors.primary} />
+              <Text style={styles.pagoMovilTitle}>Configurar Pago Móvil</Text>
+            </View>
+            <Text style={styles.pagoMovilHint}>
+              Aquí recibirás las transferencias de tus viajes (se usará el teléfono indicado arriba).
+            </Text>
+            <Input
+              label="Banco"
+              placeholder="Banesco, Mercantil, Venezuela..."
+              value={pagoMovilBank}
+              onChangeText={setPagoMovilBank}
+              autoCapitalize="words"
+              icon="business-outline"
+              error={errors.pagoMovilBank}
+            />
+            <Input
+              label="Cédula / RIF"
+              placeholder="V-12345678"
+              value={cedula}
+              onChangeText={setCedula}
+              autoCapitalize="characters"
+              icon="id-card-outline"
+              error={errors.cedula}
+            />
+          </View>
+        )}
         <Input
           label="Contraseña"
           placeholder="Mín. 10 caracteres (ej. Xuve2026!)"
@@ -236,9 +302,15 @@ export default function RegisterScreen() {
 
           {/* Header */}
           <View style={styles.header}>
-            <Text style={styles.title}>CREAR CUENTA</Text>
+            <Text style={styles.title}>
+              {step === 2 && selectedRole === 'conductor' ? 'CUENTA CONDUCTOR' : 'CREAR CUENTA'}
+            </Text>
             <Text style={styles.subtitle}>
-              {step === 1 ? 'Elige tu rol para comenzar' : 'Completa tu información'}
+              {step === 1
+                ? 'Elige tu rol para comenzar'
+                : selectedRole === 'conductor'
+                  ? 'Configura tu perfil y Pago Móvil para recibir pagos'
+                  : 'Completa tu información'}
             </Text>
             {/* Step indicator */}
             <View style={styles.stepIndicator}>
@@ -282,9 +354,17 @@ function makeStyles(colors: XuveColors) { return StyleSheet.create({
   rolesGrid:         { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginBottom: SPACING.lg },
   roleCard:          { width: '48%', flexGrow: 1, flexBasis: '45%', padding: SPACING.md, borderRadius: BORDER_RADIUS.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: SPACING.xs },
   roleCardActive:    { borderColor: colors.primary, borderWidth: 2, backgroundColor: colors.primary + '10' },
+  roleCardDisabled:  { opacity: 0.55 },
   roleLabel:         { fontSize: FONT_SIZE.md, fontWeight: '600', color: colors.text },
   roleLabelActive:   { color: colors.primary },
+  roleLabelDisabled: { color: colors.textLight },
   roleDesc:          { fontSize: FONT_SIZE.xs, color: colors.textLight, textAlign: 'center' },
+  maintenanceBadge:  { backgroundColor: colors.border, paddingHorizontal: 8, paddingVertical: 2, borderRadius: BORDER_RADIUS.full },
+  maintenanceBadgeText: { fontSize: 10, fontWeight: '600', color: colors.textSecondary },
+  pagoMovilSection:  { marginTop: SPACING.xs, marginBottom: SPACING.sm, padding: SPACING.md, borderRadius: BORDER_RADIUS.lg, backgroundColor: colors.primary + '0D', borderWidth: 1, borderColor: colors.primary + '30' },
+  pagoMovilHeader:   { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, marginBottom: 4 },
+  pagoMovilTitle:    { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.primary },
+  pagoMovilHint:     { fontSize: FONT_SIZE.xs, color: colors.textSecondary, marginBottom: SPACING.sm },
   continueButton:    { marginTop: SPACING.sm },
   backToStep:        { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.md },
   backText:          { fontSize: FONT_SIZE.md, color: colors.textSecondary },

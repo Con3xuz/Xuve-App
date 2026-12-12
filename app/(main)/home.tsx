@@ -9,10 +9,6 @@ import { useTheme } from '../../src/context/ThemeContext';
 // --- Lazy imports: cada dashboard se carga SOLO cuando el rol lo requiere ---
 const ClienteDashboard    = React.lazy(() => import('../../src/screens/ClienteDashboard'));
 const ConductorDashboard  = React.lazy(() => import('../../src/screens/ConductorDashboard'));
-const RepartidorDashboard = React.lazy(() => import('../../src/screens/RepartidorDashboard'));
-const ComercialDashboard  = React.lazy(() => import('../../src/screens/ComercialDashboard'));
-const MedicoDashboard     = React.lazy(() => import('../../src/screens/MedicoDashboard'));
-const RentOwnerDashboard  = React.lazy(() => import('../../src/screens/RentOwnerDashboard'));
 
 // --- DEV: roles disponibles para previsualizar ---
 const DEV_ROLES = [
@@ -83,19 +79,39 @@ function UnsupportedRoleDashboard({ role }: { role: string }) {
   );
 }
 
+function MaintenanceRoleDashboard({ role }: { role: string }) {
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+
+  return (
+    <View style={styles.unsupportedContainer}>
+      <View style={styles.unsupportedIconWrap}>
+        <Ionicons name="construct-outline" size={48} color={colors.primary} />
+      </View>
+      <Text style={styles.unsupportedTitle}>MÓDULO EN MANTENIMIENTO</Text>
+      <Text style={styles.unsupportedSubtitle}>Rol: {role || 'repartidor'}</Text>
+      <Text style={styles.unsupportedDescription}>
+        Este módulo está en mantenimiento temporalmente. Actualmente se encuentran activos los módulos de Cliente y Conductor.
+      </Text>
+    </View>
+  );
+}
+
 // --- Selector de dashboard por rol ---
 function RoleDashboard({ role }: { role: string }) {
   switch (role) {
-    case 'conductor':  return <ConductorDashboard />;
-    case 'repartidor': return <RepartidorDashboard />;
-    case 'comercio':   return <ComercialDashboard />;
-    case 'medico':     return <MedicoDashboard />;
-    case 'rent_owner': return <RentOwnerDashboard />;
+    case 'conductor':
+      return <ConductorDashboard />;
     case 'cliente':
     case 'admin':
     case 'admin_ops':
     case 'admin_kyc':
       return <ClienteDashboard />;
+    case 'repartidor':
+    case 'comercio':
+    case 'medico':
+    case 'rent_owner':
+      return <MaintenanceRoleDashboard role={role} />;
     default:
       return <UnsupportedRoleDashboard role={role} />;
   }

@@ -19,7 +19,15 @@ interface AuthState {
   // Actions
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: (idToken: string) => Promise<void>;
-  register: (data: { email: string; password: string; name: string; phone: string }) => Promise<{ message: string }>;
+  register: (data: {
+    email: string;
+    password: string;
+    name: string;
+    phone: string;
+    role?: 'cliente' | 'conductor';
+    cedula?: string;
+    pago_movil_bank?: string;
+  }) => Promise<{ message: string }>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
   updateUser: (user: User) => void;
@@ -73,6 +81,9 @@ export const useAuthStore = create<AuthState>((set) => ({
         password: data.password,
         name: data.name,
         phone: data.phone,
+        role: data.role ?? 'cliente',
+        ...(data.cedula ? { cedula: data.cedula } : {}),
+        ...(data.pago_movil_bank ? { pago_movil_bank: data.pago_movil_bank } : {}),
       };
       const response = await api.post(API_ROUTES.auth.register, payload);
       const maybeUser = response.data?.user;
