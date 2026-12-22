@@ -5,6 +5,8 @@ export const API_ROUTES = {
     googleSession: '/auth/google/session',
     forgotPassword: '/auth/forgot-password',
     resetPassword: '/auth/reset-password',
+    verifyEmail: '/auth/verify-email',
+    resendVerification: '/auth/resend-verification',
     refresh: '/auth/refresh',
     me: '/auth/me',
     logout: '/auth/logout',

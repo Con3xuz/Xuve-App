@@ -8,8 +8,6 @@ import { useTheme } from '../../src/context/ThemeContext';
 
 const ClienteDashboard = React.lazy(() => import('../../src/screens/ClienteDashboard'));
 const ConductorDashboard = React.lazy(() => import('../../src/screens/ConductorDashboard'));
-const RepartidorDashboard = React.lazy(() => import('../../src/screens/RepartidorDashboard'));
-const ComercialDashboard = React.lazy(() => import('../../src/screens/ComercialDashboard'));
 const MedicoDashboard = React.lazy(() => import('../../src/screens/MedicoDashboard'));
 const RentOwnerDashboard = React.lazy(() => import('../../src/screens/RentOwnerDashboard'));
 
@@ -76,9 +74,8 @@ function RoleDashboard({ role }: { role: string }) {
     case 'conductor':
       return <ConductorDashboard />;
     case 'repartidor':
-      return <RepartidorDashboard />;
     case 'comercio':
-      return <ComercialDashboard />;
+      return <UnsupportedRoleDashboard role={role} />;
     case 'medico':
       return <MedicoDashboard />;
     case 'rent_owner':
