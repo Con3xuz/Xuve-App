@@ -1,7 +1,18 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  RefreshControl, Alert, TextInput, Modal, KeyboardAvoidingView, Platform,
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  RefreshControl,
+  Alert,
+  TextInput,
+  Modal,
+  Switch,
+  KeyboardAvoidingView,
+  Platform,
+  ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -11,11 +22,54 @@ import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../constants
 import { useTheme } from '../context/ThemeContext';
 import LocationSearchInput from '../components/LocationSearchInput';
 import { useCurrentLocation } from '../hooks/useCurrentLocation';
+import { SubscriptionBanner } from '../components/SubscriptionBanner';
+import { StatusBadge } from '../components/StatusBadge';
 import api from '../lib/api';
 import { API_ROUTES } from '../lib/api-contract';
+import { marketApi } from '../api/market';
 import { getSafeErrorMessage } from '../utils/security';
 
-const PURPLE = '#8B5CF6';
+const STORE_CATEGORIES = [
+  { id: 'restaurante', label: 'Restaurante' },
+  { id: 'farmacia', label: 'Farmacia' },
+  { id: 'supermercado', label: 'Supermercado' },
+  { id: 'licoreria', label: 'Licorería' },
+  { id: 'panaderia', label: 'Panadería' },
+  { id: 'general', label: 'General' },
+] as const;
+
+interface StoreData {
+  store_id: string;
+  name: string;
+  description?: string | null;
+  category: string;
+  address?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  phone?: string | null;
+  is_open?: boolean;
+  pago_movil?: {
+    phone?: string | null;
+    bank?: string | null;
+    cedula?: string | null;
+  };
+}
+
+interface ComercialOrder {
+  order_id: string;
+  status: string;
+  delivery_address?: string | null;
+  delivery_reference?: string | null;
+  payment_method?: string;
+  payment_reference?: string | null;
+  items?: { name: string; quantity: number; price_usd: number }[];
+  subtotal?: number;
+  total_usd?: number;
+  notes?: string | null;
+  created_at?: string | null;
+}
+
+const POLL_MS = 10000;
 
 export default function ComercialDashboard() {
   const router = useRouter();
@@ -23,493 +77,696 @@ export default function ComercialDashboard() {
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const { user } = useAuthStore();
   const { location: userLocation } = useCurrentLocation();
-  const [activeTab, setActiveTab] = useState<'pedidos' | 'productos' | 'tienda'>('pedidos');
-  const [store, setStore] = useState<any>(null);
-  const [products, setProducts] = useState<any[]>([]);
-  const [orders, setOrders] = useState<any[]>([]);
+
+  const [store, setStore] = useState<StoreData | null>(null);
+  const [incomingOrders, setIncomingOrders] = useState<ComercialOrder[]>([]);
+  const [activeOrders, setActiveOrders] = useState<ComercialOrder[]>([]);
+  const [todayStats, setTodayStats] = useState({ total_orders: 0, total_revenue: 0, pending: 0 });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [showProductModal, setShowProductModal] = useState(false);
-  const [showStoreModal, setShowStoreModal] = useState(false);
-  const [todayStats, setTodayStats] = useState({ orders: 0, revenue: 0 });
-  const [productForm, setProductForm] = useState({ name: '', description: '', price: '', category: 'comida', available: true });
-  const [storeForm, setStoreForm] = useState({ store_name: '', category: 'restaurante', description: '', address: '', lat: 0, lng: 0, phone: '', opening_hours: '8:00 - 20:00' });
-  const [selectedAddress, setSelectedAddress] = useState<{ latitude: number; longitude: number; name: string } | null>(null);
+  const [togglingOpen, setTogglingOpen] = useState(false);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+
+  // Create store form state
+  const [storeForm, setStoreForm] = useState({
+    name: '',
+    category: 'restaurante',
+    address: '',
+    phone: '',
+    description: '',
+  });
+  const [selectedAddress, setSelectedAddress] = useState<{
+    latitude: number;
+    longitude: number;
+    name: string;
+  } | null>(null);
+  const [creatingStore, setCreatingStore] = useState(false);
+
+  // Pago Movil modal state
   const [showPagoMovilModal, setShowPagoMovilModal] = useState(false);
   const [pagoMovilForm, setPagoMovilForm] = useState({ phone: '', bank: '', cedula: '' });
-  const [confirmingPayment, setConfirmingPayment] = useState<string | null>(null);
+  const [savingPagoMovil, setSavingPagoMovil] = useState(false);
 
-  const fetchData = useCallback(async () => {
-    try {
-      const [storesRes, incomingRes, activeRes] = await Promise.all([
-        api.get(API_ROUTES.market.stores).catch(() => ({ data: [] })),
-        api.get(API_ROUTES.market.comercialIncoming).catch(() => ({ data: { orders: [] } })),
-        api.get(API_ROUTES.market.comercialActive).catch(() => ({ data: { orders: [] } })),
-      ]);
+  // Reject order modal state
+  const [rejectOrderId, setRejectOrderId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
 
-      const storesPayload = storesRes.data?.stores ?? storesRes.data ?? [];
-      const stores = Array.isArray(storesPayload) ? storesPayload : [];
-      const ownedStore = stores.find((item: any) => item.owner_id === user?.user_id) ?? null;
-      setStore(ownedStore);
-
-      if (ownedStore?.store_id) {
-        try {
-          const prodRes = await api.get(API_ROUTES.market.storeProducts(ownedStore.store_id));
-          setProducts(Array.isArray(prodRes.data) ? prodRes.data : []);
-        } catch { setProducts([]); }
-      } else { setProducts([]); }
-
-      setOrders([...(incomingRes.data.orders || []), ...(activeRes.data.orders || [])]);
-
-      try {
-        const statsRes = await api.get(API_ROUTES.market.comercialStatsToday);
-        setTodayStats({ orders: statsRes.data.total_orders || 0, revenue: statsRes.data.total_revenue || 0 });
-      } catch { setTodayStats({ orders: 0, revenue: 0 }); }
-    } catch { Alert.alert('Error de red', 'No se pudieron cargar los datos comerciales.'); }
-    setLoading(false);
-  }, [user?.user_id]);
-
-  useEffect(() => { fetchData(); }, [fetchData]);
-  const onRefresh = async () => { setRefreshing(true); await fetchData(); setRefreshing(false); };
-
-  const handleCreateStore = async () => {
-    if (!storeForm.store_name.trim()) { Alert.alert('Error', 'El nombre de tienda es obligatorio'); return; }
-    if (!selectedAddress) { Alert.alert('Error', 'Selecciona la dirección de tu tienda en el mapa'); return; }
-    try {
-      const descriptionParts = [
-        storeForm.category ? `Categoría: ${storeForm.category}` : '',
-        storeForm.phone ? `Teléfono: ${storeForm.phone}` : '',
-        storeForm.description || '',
-      ].filter(Boolean);
-      await api.post(API_ROUTES.market.stores, {
-        name: storeForm.store_name.trim(),
-        address: selectedAddress.name,
-        lat: selectedAddress.latitude,
-        lng: selectedAddress.longitude,
-        description: descriptionParts.join(' · ').slice(0, 500) || undefined,
-      });
-      Alert.alert('Listo', 'Tienda creada correctamente');
-      setShowStoreModal(false);
-      setSelectedAddress(null);
-      setStoreForm({ store_name: '', category: 'restaurante', description: '', address: '', lat: 0, lng: 0, phone: '', opening_hours: '8:00 - 20:00' });
-      await fetchData();
-    } catch (e: any) {
-      Alert.alert('Error', getSafeErrorMessage(e, 'No se pudo crear la tienda', {
-        400: 'Revisa los datos de la tienda.',
-        409: 'Ya existe una tienda asociada a tu cuenta.',
-        422: 'Revisa el nombre y la dirección de la tienda.',
-      }));
+  const notify = (title: string, msg: string) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${msg}`);
+    } else {
+      Alert.alert(title, msg);
     }
   };
 
-  const handleAddProduct = async () => {
-    if (!store?.store_id) { Alert.alert('Error', 'Primero debes crear una tienda'); return; }
-    if (!productForm.name.trim() || !productForm.price.trim()) { Alert.alert('Error', 'Nombre y precio son obligatorios'); return; }
+  const fetchData = useCallback(async () => {
     try {
-      await api.post(API_ROUTES.market.products, {
-        store_id: store.store_id,
-        name: productForm.name.trim(),
-        price_usd: Number(productForm.price),
-        description: productForm.description?.trim() || undefined,
-        available: productForm.available,
+      const myStoreRes = await marketApi.getMyStore<{ store: StoreData | null }>();
+      const owned = myStoreRes?.store ?? null;
+      setStore(owned);
+
+      if (!owned) {
+        setIncomingOrders([]);
+        setActiveOrders([]);
+        setTodayStats({ total_orders: 0, total_revenue: 0, pending: 0 });
+        return;
+      }
+
+      const [incomingRes, activeRes, statsRes] = await Promise.all([
+        marketApi.comercialIncoming<{ orders?: ComercialOrder[] }>().catch(() => ({ orders: [] })),
+        marketApi.comercialActive<{ orders?: ComercialOrder[] }>().catch(() => ({ orders: [] })),
+        marketApi
+          .comercialStatsToday<{ total_orders?: number; total_revenue?: number; pending?: number }>()
+          .catch(() => null),
+      ]);
+
+      setIncomingOrders(Array.isArray(incomingRes?.orders) ? incomingRes.orders : []);
+      setActiveOrders(Array.isArray(activeRes?.orders) ? activeRes.orders : []);
+      if (statsRes) {
+        setTodayStats({
+          total_orders: statsRes.total_orders || 0,
+          total_revenue: statsRes.total_revenue || 0,
+          pending: statsRes.pending || 0,
+        });
+      }
+    } catch {
+      // Silent poll failure
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchData();
+    const timer = setInterval(fetchData, POLL_MS);
+    return () => clearInterval(timer);
+  }, [fetchData]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await fetchData();
+    setRefreshing(false);
+  };
+
+  const handleCreateStore = async () => {
+    if (!storeForm.name.trim() || storeForm.name.trim().length < 2) {
+      notify('Error', 'El nombre de la tienda es obligatorio (mín. 2 caracteres).');
+      return;
+    }
+    const finalAddress = selectedAddress?.name || storeForm.address.trim();
+    if (!finalAddress) {
+      notify('Error', 'Ingresa o selecciona la dirección de tu tienda.');
+      return;
+    }
+
+    setCreatingStore(true);
+    try {
+      await marketApi.createStore({
+        name: storeForm.name.trim(),
+        category: storeForm.category,
+        address: finalAddress,
+        lat: selectedAddress?.latitude ?? userLocation?.latitude,
+        lng: selectedAddress?.longitude ?? userLocation?.longitude,
+        phone: storeForm.phone.trim() || undefined,
+        description: storeForm.description.trim() || undefined,
       });
-      Alert.alert('Listo', 'Producto agregado');
-      setShowProductModal(false);
-      setProductForm({ name: '', description: '', price: '', category: 'comida', available: true });
+      setStoreForm({ name: '', category: 'restaurante', address: '', phone: '', description: '' });
+      setSelectedAddress(null);
       await fetchData();
-    } catch (e: any) {
-      Alert.alert('Error', getSafeErrorMessage(e, 'No se pudo agregar el producto', {
-        400: 'Revisa los datos del producto.',
-        409: 'No se pudo agregar porque cambió el estado de la tienda.',
-        422: 'Revisa el nombre, precio y descripción del producto.',
-      }));
+      notify('¡Tienda creada!', 'Tu comercio ya está activo en Xuve Market.');
+    } catch (e: unknown) {
+      notify('Error', getSafeErrorMessage(e, 'No se pudo crear la tienda.'));
+    } finally {
+      setCreatingStore(false);
+    }
+  };
+
+  const toggleStoreOpen = async () => {
+    if (!store) return;
+    setTogglingOpen(true);
+    const nextOpen = !(store.is_open !== false);
+    try {
+      const res = await marketApi.updateStore<{ store?: StoreData }>(store.store_id, {
+        is_open: nextOpen,
+      });
+      if (res?.store) {
+        setStore(res.store);
+      } else {
+        setStore((prev) => (prev ? { ...prev, is_open: nextOpen } : prev));
+      }
+    } catch (e: unknown) {
+      notify('Error', getSafeErrorMessage(e, 'No se pudo cambiar el estado de la tienda.'));
+    } finally {
+      setTogglingOpen(false);
     }
   };
 
   const acceptOrder = async (orderId: string) => {
-    try { await api.post(API_ROUTES.market.comercialAccept(orderId)); Alert.alert('Aceptado'); fetchData(); }
-    catch (e: any) {
-      Alert.alert('Error', getSafeErrorMessage(e, 'Error al aceptar el pedido', {
-        400: 'No se pudo aceptar este pedido.',
-        409: 'El pedido cambió de estado.',
-        422: 'La solicitud del pedido no es válida.',
-      }));
+    setBusyOrderId(orderId);
+    try {
+      await marketApi.comercialAccept(orderId);
+      await fetchData();
+      notify('Pedido aceptado', 'Esperando verificación de pago o preparación.');
+    } catch (e: unknown) {
+      notify('Error', getSafeErrorMessage(e, 'No se pudo aceptar el pedido.'));
+    } finally {
+      setBusyOrderId(null);
     }
   };
 
   const confirmPayment = async (orderId: string) => {
-    setConfirmingPayment(orderId);
+    setBusyOrderId(orderId);
     try {
-      await api.post(API_ROUTES.market.comercialConfirmPayment(orderId));
-      Alert.alert('✓ Pago confirmado', 'Se está buscando un repartidor para el pedido.');
-      fetchData();
-    } catch (e: any) {
-      Alert.alert('Error', getSafeErrorMessage(e, 'Error al confirmar pago', {
-        400: 'No se pudo confirmar el pago.',
-        409: 'El pedido cambió de estado.',
-        422: 'La confirmación del pago no es válida.',
-      }));
+      await marketApi.comercialConfirmPayment(orderId);
+      await fetchData();
+      notify('Pago confirmado', 'El pedido pasó a pagado y se está buscando un repartidor.');
+    } catch (e: unknown) {
+      notify('Error', getSafeErrorMessage(e, 'No se pudo confirmar el pago.'));
     } finally {
-      setConfirmingPayment(null);
+      setBusyOrderId(null);
     }
+  };
+
+  const markPreparing = async (orderId: string) => {
+    setBusyOrderId(orderId);
+    try {
+      await marketApi.comercialPreparing(orderId);
+      await fetchData();
+      notify('En preparación', 'Se actualizó el pedido a en preparación.');
+    } catch (e: unknown) {
+      notify('Error', getSafeErrorMessage(e, 'No se pudo marcar como preparando.'));
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const handleRejectOrder = async () => {
+    if (!rejectOrderId) return;
+    setBusyOrderId(rejectOrderId);
+    try {
+      await marketApi.comercialReject(rejectOrderId, rejectReason.trim() || undefined);
+      setRejectOrderId(null);
+      setRejectReason('');
+      await fetchData();
+      notify('Pedido rechazado', 'El pedido fue cancelado.');
+    } catch (e: unknown) {
+      notify('Error', getSafeErrorMessage(e, 'No se pudo rechazar el pedido.'));
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const openPagoMovilModal = () => {
+    setPagoMovilForm({
+      phone: store?.pago_movil?.phone || '',
+      bank: store?.pago_movil?.bank || '',
+      cedula: store?.pago_movil?.cedula || '',
+    });
+    setShowPagoMovilModal(true);
   };
 
   const savePagoMovil = async () => {
     if (!store?.store_id) return;
+    setSavingPagoMovil(true);
     try {
       await api.patch(API_ROUTES.market.storePagoMovil(store.store_id), {
-        pago_movil_phone:  pagoMovilForm.phone  || null,
-        pago_movil_bank:   pagoMovilForm.bank   || null,
-        pago_movil_cedula: pagoMovilForm.cedula || null,
+        pago_movil_phone: pagoMovilForm.phone.trim() || null,
+        pago_movil_bank: pagoMovilForm.bank.trim() || null,
+        pago_movil_cedula: pagoMovilForm.cedula.trim() || null,
       });
-      Alert.alert('Guardado', 'Datos de Pago Móvil actualizados');
       setShowPagoMovilModal(false);
-      fetchData();
-    } catch (e: any) {
-      Alert.alert('Error', getSafeErrorMessage(e, 'Error al guardar', {
-        400: 'Revisa los datos de Pago Móvil.',
-        422: 'Revisa teléfono, banco y cédula.',
-      }));
+      await fetchData();
+      notify('Guardado', 'Datos de Pago Móvil de la tienda actualizados.');
+    } catch (e: unknown) {
+      notify('Error', getSafeErrorMessage(e, 'Error al guardar Pago Móvil.'));
+    } finally {
+      setSavingPagoMovil(false);
     }
   };
 
-  const TABS = [
-    { id: 'pedidos' as const, label: 'Pedidos', count: orders.length },
-    { id: 'productos' as const, label: 'Productos', count: products.length },
-    { id: 'tienda' as const, label: 'Mi Tienda', count: 0 },
-  ];
-
-  const orderStatusColors: Record<string, { bg: string; text: string; label: string }> = {
-    creada:          { bg: '#F59E0B20', text: '#F59E0B', label: 'Pendiente' },
-    aceptada:        { bg: '#3B82F620', text: '#3B82F6', label: 'Aceptada — Espera pago' },
-    pagado_comercio: { bg: '#16A34A20', text: '#16A34A', label: 'Pago recibido ✓' },
-    preparando:      { bg: '#F9731620', text: '#F97316', label: 'Preparando' },
-    recogida:        { bg: colors.secondary + '20', text: colors.secondary, label: 'En camino' },
-    entregada:       { bg: colors.primary + '20', text: colors.primary, label: 'Completada' },
-    cancelada:       { bg: colors.accent + '20', text: colors.accent, label: 'Cancelada' },
-  };
-
-  if (!store && !loading) {
+  if (loading) {
     return (
-      <View style={styles.emptyStoreContainer}>
-        <Ionicons name="storefront-outline" size={64} color={colors.textLight} />
-        <Text style={styles.emptyStoreTitle}>Crea tu Tienda</Text>
-        <Text style={styles.emptyStoreSubtitle}>Configura tu comercio para empezar a vender</Text>
-        <Button title="CREAR MI TIENDA" onPress={() => setShowStoreModal(true)} style={{ marginTop: SPACING.lg, backgroundColor: PURPLE }} />
-
-        <Modal visible={showStoreModal} animationType="slide" transparent onRequestClose={() => setShowStoreModal(false)}>
-          <KeyboardAvoidingView style={styles.modalOverlay} behavior="padding" keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}>
-            <View style={styles.modalContent}>
-              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>Crear Tienda</Text>
-                  <TouchableOpacity onPress={() => setShowStoreModal(false)}>
-                    <Ionicons name="close" size={24} color={colors.text} />
-                  </TouchableOpacity>
-                </View>
-                <Text style={styles.formLabel}>Nombre *</Text>
-                <TextInput style={styles.formInput} placeholder="Mi Tienda" placeholderTextColor={colors.textLight}
-                  value={storeForm.store_name} onChangeText={(t) => setStoreForm(p => ({ ...p, store_name: t }))} />
-                <Text style={styles.formLabel}>Categoría</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  {['restaurante', 'farmacia', 'minimarket', 'supermercado', 'panaderia', 'otros'].map(cat => (
-                    <TouchableOpacity key={cat} style={[styles.catChip, storeForm.category === cat && { borderColor: PURPLE, backgroundColor: PURPLE + '15' }]}
-                      onPress={() => setStoreForm(p => ({ ...p, category: cat }))}>
-                      <Text style={[styles.catChipText, storeForm.category === cat && { color: PURPLE }]}>{cat}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-                <Text style={styles.formLabel}>Dirección *</Text>
-                {selectedAddress ? (
-                  <TouchableOpacity
-                    style={styles.addressSelected}
-                    onPress={() => setSelectedAddress(null)}
-                  >
-                    <Ionicons name="location" size={16} color={PURPLE} />
-                    <Text style={styles.addressSelectedText} numberOfLines={2}>{selectedAddress.name}</Text>
-                    <Ionicons name="close-circle" size={18} color={colors.textLight} />
-                  </TouchableOpacity>
-                ) : (
-                  <View style={styles.locationSearchWrapper}>
-                    <LocationSearchInput
-                      placeholder="Busca la dirección de tu tienda..."
-                      value={null}
-                      onLocationSelect={(loc) => {
-                        if (loc) setSelectedAddress(loc);
-                      }}
-                      dotColor={PURPLE}
-                      iconColor={PURPLE}
-                      userLocation={userLocation}
-                      inlineDropdown
-                    />
-                  </View>
-                )}
-                <Text style={styles.formLabel}>Teléfono</Text>
-                <TextInput style={styles.formInput} placeholder="0412..." placeholderTextColor={colors.textLight} keyboardType="phone-pad"
-                  value={storeForm.phone} onChangeText={(t) => setStoreForm(p => ({ ...p, phone: t }))} />
-                <Text style={styles.formLabel}>Descripción</Text>
-                <TextInput style={[styles.formInput, { minHeight: 60, textAlignVertical: 'top' }]} placeholder="Describe tu negocio" multiline placeholderTextColor={colors.textLight}
-                  value={storeForm.description} onChangeText={(t) => setStoreForm(p => ({ ...p, description: t }))} />
-                <Button title="CREAR TIENDA" onPress={handleCreateStore} style={{ marginTop: SPACING.lg, marginBottom: SPACING.xxl, backgroundColor: PURPLE }} />
-              </ScrollView>
-            </View>
-          </KeyboardAvoidingView>
-        </Modal>
+      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator size="large" color={colors.roleCommerce} />
       </View>
     );
   }
+
+  // Create-store view when store === null
+  if (!store) {
+    return (
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <Text style={styles.roleLabel}>SOCIO COMERCIAL</Text>
+        <Text style={styles.userName}>Configura tu Comercio</Text>
+        <Text style={styles.createSub}>
+          Crea tu tienda en Xuve Market para publicar productos y recibir pedidos.
+        </Text>
+
+        <SubscriptionBanner accentColor={colors.roleCommerce} />
+
+        <View style={styles.createCard}>
+          <Text style={styles.formLabel}>Nombre de la tienda *</Text>
+          <TextInput
+            style={styles.formInput}
+            placeholder="Ej: Arepas La Abuela"
+            placeholderTextColor={colors.textLight}
+            value={storeForm.name}
+            onChangeText={(t) => setStoreForm((p) => ({ ...p, name: t }))}
+          />
+
+          <Text style={styles.formLabel}>Categoría *</Text>
+          <View style={styles.catGrid}>
+            {STORE_CATEGORIES.map((cat) => {
+              const active = storeForm.category === cat.id;
+              return (
+                <TouchableOpacity
+                  key={cat.id}
+                  style={[
+                    styles.catChip,
+                    active && {
+                      borderColor: colors.roleCommerce,
+                      backgroundColor: colors.roleCommerce + '18',
+                    },
+                  ]}
+                  onPress={() => setStoreForm((p) => ({ ...p, category: cat.id }))}
+                >
+                  <Text style={[styles.catChipText, active && { color: colors.roleCommerce, fontWeight: '700' }]}>
+                    {cat.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={styles.formLabel}>Buscar dirección en mapa</Text>
+          {selectedAddress ? (
+            <TouchableOpacity
+              style={styles.addressSelected}
+              onPress={() => setSelectedAddress(null)}
+            >
+              <Ionicons name="location" size={16} color={colors.roleCommerce} />
+              <Text style={styles.addressSelectedText} numberOfLines={2}>
+                {selectedAddress.name}
+              </Text>
+              <Ionicons name="close-circle" size={18} color={colors.textLight} />
+            </TouchableOpacity>
+          ) : (
+            <View style={{ zIndex: 200 }}>
+              <LocationSearchInput
+                placeholder="Busca la ubicación de tu local..."
+                value={null}
+                onLocationSelect={(loc) => {
+                  if (loc) setSelectedAddress(loc);
+                }}
+                dotColor={colors.roleCommerce}
+                iconColor={colors.roleCommerce}
+                userLocation={userLocation}
+                inlineDropdown
+              />
+            </View>
+          )}
+
+          {!selectedAddress && (
+            <>
+              <Text style={styles.formLabel}>Dirección escrita *</Text>
+              <TextInput
+                style={styles.formInput}
+                placeholder="Av. Principal, Local 4..."
+                placeholderTextColor={colors.textLight}
+                value={storeForm.address}
+                onChangeText={(t) => setStoreForm((p) => ({ ...p, address: t }))}
+              />
+            </>
+          )}
+
+          <Text style={styles.formLabel}>Teléfono</Text>
+          <TextInput
+            style={styles.formInput}
+            placeholder="04121234567"
+            placeholderTextColor={colors.textLight}
+            keyboardType="phone-pad"
+            value={storeForm.phone}
+            onChangeText={(t) => setStoreForm((p) => ({ ...p, phone: t }))}
+          />
+
+          <Text style={styles.formLabel}>Descripción</Text>
+          <TextInput
+            style={[styles.formInput, { minHeight: 72, textAlignVertical: 'top' }]}
+            placeholder="Describe lo que vendes..."
+            placeholderTextColor={colors.textLight}
+            multiline
+            value={storeForm.description}
+            onChangeText={(t) => setStoreForm((p) => ({ ...p, description: t }))}
+          />
+
+          <Button
+            title="CREAR MI TIENDA"
+            onPress={handleCreateStore}
+            loading={creatingStore}
+            style={{ marginTop: SPACING.lg, backgroundColor: colors.roleCommerce }}
+          />
+        </View>
+      </ScrollView>
+    );
+  }
+
+  const isStoreOpen = store.is_open !== false;
 
   return (
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.scrollContent}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={PURPLE} />}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          tintColor={colors.roleCommerce}
+        />
+      }
       showsVerticalScrollIndicator={false}
     >
-      <View style={styles.headerRow}>
-        <View style={[styles.roleAvatar, { backgroundColor: PURPLE + '20' }]}>
-          <Ionicons name="storefront" size={24} color={PURPLE} />
+      {/* Store Header */}
+      <View style={styles.storeHeaderCard}>
+        <View style={styles.headerTopRow}>
+          <View style={[styles.roleAvatar, { backgroundColor: colors.roleCommerce + '20' }]}>
+            <Ionicons name="storefront" size={24} color={colors.roleCommerce} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.roleLabel}>SOCIO COMERCIAL · {store.category.toUpperCase()}</Text>
+            <Text style={styles.userName}>{store.name || user?.name}</Text>
+            {store.address ? (
+              <Text style={styles.storeAddressText} numberOfLines={1}>
+                {store.address}
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.openToggleCol}>
+            <Text
+              style={[
+                styles.openLabel,
+                { color: isStoreOpen ? colors.roleCommerce : colors.error },
+              ]}
+            >
+              {isStoreOpen ? 'ABIERTA' : 'CERRADA'}
+            </Text>
+            <Switch
+              value={isStoreOpen}
+              onValueChange={toggleStoreOpen}
+              disabled={togglingOpen}
+              trackColor={{ false: colors.border, true: colors.roleCommerce + '50' }}
+              thumbColor={isStoreOpen ? colors.roleCommerce : colors.textLight}
+            />
+          </View>
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.roleLabel, { color: PURPLE }]}>SOCIO COMERCIAL</Text>
-          <Text style={styles.userName}>{store?.store_name || store?.name || user?.name}</Text>
+
+        <View style={styles.pagoMovilStrip}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.pagoMovilLabel}>Pago Móvil de la tienda</Text>
+            <Text style={styles.pagoMovilValue} numberOfLines={1}>
+              {store.pago_movil?.phone
+                ? `${store.pago_movil.bank || 'Banco'} · ${store.pago_movil.phone} · ${store.pago_movil.cedula || ''}`
+                : 'No configurado (toca para agregar)'}
+            </Text>
+          </View>
+          <TouchableOpacity style={styles.editPagoBtn} onPress={openPagoMovilModal}>
+            <Ionicons name="pencil" size={16} color={colors.roleCommerce} />
+            <Text style={styles.editPagoText}>Configurar</Text>
+          </TouchableOpacity>
         </View>
       </View>
 
+      {/* Subscription Banner */}
+      <SubscriptionBanner accentColor={colors.roleCommerce} />
+
+      {/* Today Stats */}
       <View style={styles.statsRow}>
         <View style={styles.statCard}>
-          <Ionicons name="bag" size={20} color={PURPLE} />
-          <Text style={styles.statValue}>{todayStats.orders}</Text>
+          <Ionicons name="bag" size={20} color={colors.roleCommerce} />
+          <Text style={styles.statValue}>{todayStats.total_orders}</Text>
           <Text style={styles.statLabel}>Pedidos hoy</Text>
         </View>
         <View style={styles.statCard}>
           <Ionicons name="cash" size={20} color={colors.primary} />
-          <Text style={styles.statValue}>${todayStats.revenue.toFixed(2)}</Text>
+          <Text style={styles.statValue}>${todayStats.total_revenue.toFixed(2)}</Text>
           <Text style={styles.statLabel}>Ventas hoy</Text>
         </View>
         <View style={styles.statCard}>
-          <Ionicons name="cube" size={20} color={colors.secondary} />
-          <Text style={styles.statValue}>{products.length}</Text>
-          <Text style={styles.statLabel}>Productos</Text>
+          <Ionicons name="time" size={20} color={colors.secondary} />
+          <Text style={styles.statValue}>{incomingOrders.length}</Text>
+          <Text style={styles.statLabel}>Por aceptar</Text>
         </View>
       </View>
 
-      {/* Tabs */}
-      <View style={styles.tabsRow}>
-        {TABS.map(tab => (
-          <TouchableOpacity key={tab.id} style={[styles.tabBtn, activeTab === tab.id && { backgroundColor: PURPLE, borderColor: PURPLE }]}
-            onPress={() => setActiveTab(tab.id)}>
-            <Text style={[styles.tabText, activeTab === tab.id && { color: '#fff' }]}>{tab.label}</Text>
-            {tab.count > 0 && <Text style={[styles.tabCount, activeTab === tab.id && { color: 'rgba(255,255,255,0.8)' }]}>{tab.count}</Text>}
-          </TouchableOpacity>
-        ))}
+      {/* Quick Navigation */}
+      <View style={styles.quickNavRow}>
+        <TouchableOpacity
+          style={styles.quickNavCard}
+          onPress={() => router.push('/(main)/product-manager')}
+        >
+          <Ionicons name="cube" size={20} color={colors.roleCommerce} />
+          <Text style={styles.quickNavText}>Productos</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.quickNavCard}
+          onPress={() => router.push('/(main)/store-orders')}
+        >
+          <Ionicons name="receipt" size={20} color={colors.roleCommerce} />
+          <Text style={styles.quickNavText}>Todos los pedidos</Text>
+        </TouchableOpacity>
       </View>
 
-      {/* Orders Tab */}
-      {activeTab === 'pedidos' && (
-        <>
-          {orders.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <Ionicons name="bag-outline" size={40} color={colors.textLight} />
-              <Text style={styles.emptyText}>No hay pedidos</Text>
+      {/* Incoming Orders */}
+      <Text style={styles.sectionTitle}>PEDIDOS ENTRANTES ({incomingOrders.length})</Text>
+      {incomingOrders.length === 0 ? (
+        <View style={styles.emptyBox}>
+          <Ionicons name="notifications-outline" size={32} color={colors.textLight} />
+          <Text style={styles.emptyText}>No hay pedidos nuevos por aceptar</Text>
+        </View>
+      ) : (
+        incomingOrders.map((order) => {
+          const isBusy = busyOrderId === order.order_id;
+          return (
+            <View key={order.order_id} style={styles.orderCard}>
+              <View style={styles.orderHeader}>
+                <Text style={styles.orderIdText}>Pedido #{order.order_id.slice(0, 8)}</Text>
+                <StatusBadge kind="order" status={order.status} />
+              </View>
+              <Text style={styles.orderAddress}>
+                {order.delivery_address || 'Dirección de entrega'}
+              </Text>
+              <Text style={styles.orderItems}>
+                {order.items?.map((i) => `${i.quantity}x ${i.name}`).join(', ') || 'Productos'} ·{' '}
+                <Text style={{ fontWeight: '700', color: colors.roleCommerce }}>
+                  ${Number(order.total_usd ?? 0).toFixed(2)}
+                </Text>
+              </Text>
+              <View style={styles.orderActionRow}>
+                <TouchableOpacity
+                  style={[styles.primaryActionBtn, { flex: 2 }, isBusy && { opacity: 0.6 }]}
+                  onPress={() => acceptOrder(order.order_id)}
+                  disabled={isBusy}
+                >
+                  <Text style={styles.primaryActionText}>ACEPTAR</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.rejectOutlineBtn, { flex: 1 }, isBusy && { opacity: 0.6 }]}
+                  onPress={() => setRejectOrderId(order.order_id)}
+                  disabled={isBusy}
+                >
+                  <Text style={styles.rejectOutlineText}>Rechazar</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          ) : (
-            orders.map((order: any) => {
-              const ost = orderStatusColors[order.status] || orderStatusColors.creada;
-              const isConfirming = confirmingPayment === order.order_id;
-              return (
-                <View key={order.order_id} style={styles.orderCard}>
-                  <View style={styles.orderHeader}>
-                    <Text style={styles.orderClient}>{order.client_name || 'Cliente'}</Text>
-                    <View style={[styles.orderStatusBadge, { backgroundColor: ost.bg }]}>
-                      <Text style={[styles.orderStatusText, { color: ost.text }]}>{ost.label}</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.orderAddress} numberOfLines={1}>{order.delivery_address || 'Dirección'}</Text>
-                  <Text style={styles.orderItems}>{order.items?.length || 0} productos • ${(order.total_usd ?? 0).toFixed(2)}</Text>
-
-                  {/* Acción: Aceptar pedido */}
-                  {order.status === 'creada' && (
-                    <TouchableOpacity style={[styles.acceptOrderBtn, { backgroundColor: PURPLE }]} onPress={() => acceptOrder(order.order_id)}>
-                      <Text style={styles.acceptOrderText}>ACEPTAR PEDIDO</Text>
-                    </TouchableOpacity>
-                  )}
-
-                  {/* Acción P2P: Confirmar que recibimos el Pago Móvil del cliente */}
-                  {order.status === 'aceptada' && (
-                    <View style={styles.p2pSection}>
-                      <Text style={styles.p2pHint}>
-                        El cliente debe pagarte vía Pago Móvil antes de confirmar.
-                      </Text>
-                      <TouchableOpacity
-                        style={[styles.acceptOrderBtn, { backgroundColor: '#16A34A', opacity: isConfirming ? 0.6 : 1 }]}
-                        onPress={() => confirmPayment(order.order_id)}
-                        disabled={isConfirming}
-                      >
-                        <Ionicons name="checkmark-circle" size={16} color="#fff" />
-                        <Text style={styles.acceptOrderText}>
-                          {isConfirming ? 'CONFIRMANDO...' : '✓ RECIBÍ EL PAGO'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
-
-                  {/* Badge P2P confirmado */}
-                  {order.status === 'pagado_comercio' && (
-                    <View style={styles.p2pConfirmedBadge}>
-                      <Ionicons name="checkmark-circle" size={14} color="#16A34A" />
-                      <Text style={styles.p2pConfirmedText}>Pago confirmado — buscando repartidor</Text>
-                    </View>
-                  )}
-                </View>
-              );
-            })
-          )}
-        </>
+          );
+        })
       )}
 
-      {/* Products Tab */}
-      {activeTab === 'productos' && (
-        <>
-          <TouchableOpacity style={[styles.addProductBtn, { borderColor: PURPLE }]} onPress={() => setShowProductModal(true)}>
-            <Ionicons name="add" size={20} color={PURPLE} />
-            <Text style={[styles.addProductText, { color: PURPLE }]}>AGREGAR PRODUCTO</Text>
-          </TouchableOpacity>
-          {products.map((product: any) => (
-            <View key={product.product_id} style={styles.productCard}>
-              <View style={styles.productIcon}><Ionicons name="cube" size={20} color={PURPLE + '80'} /></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.productName}>{product.name}</Text>
-                <Text style={styles.productDesc} numberOfLines={1}>{product.description}</Text>
+      {/* Active Orders */}
+      <Text style={[styles.sectionTitle, { marginTop: SPACING.md }]}>
+        PEDIDOS ACTIVOS ({activeOrders.length})
+      </Text>
+      {activeOrders.length === 0 ? (
+        <View style={styles.emptyBox}>
+          <Ionicons name="bag-outline" size={32} color={colors.textLight} />
+          <Text style={styles.emptyText}>No hay pedidos activos en proceso</Text>
+        </View>
+      ) : (
+        activeOrders.map((order) => {
+          const isBusy = busyOrderId === order.order_id;
+          return (
+            <View key={order.order_id} style={styles.orderCard}>
+              <View style={styles.orderHeader}>
+                <Text style={styles.orderIdText}>Pedido #{order.order_id.slice(0, 8)}</Text>
+                <StatusBadge kind="order" status={order.status} />
               </View>
-              <Text style={styles.productPrice}>${(product.price_usd ?? 0).toFixed(2)}</Text>
-            </View>
-          ))}
-        </>
-      )}
+              <Text style={styles.orderAddress}>
+                {order.delivery_address || 'Dirección de entrega'}
+              </Text>
+              <Text style={styles.orderItems}>
+                {order.items?.length || 0} productos · Total ${Number(order.total_usd ?? 0).toFixed(2)} ·{' '}
+                {order.payment_method || 'pago_movil'}
+              </Text>
 
-      {/* Store Tab */}
-      {activeTab === 'tienda' && store && (
-        <>
-          <View style={styles.storeInfoCard}>
-            {[
-              { icon: 'storefront', label: 'Nombre', value: store.store_name || store.name },
-              { icon: 'grid', label: 'Categoría', value: store.category },
-              { icon: 'location', label: 'Dirección', value: store.address || 'No definida' },
-              { icon: 'call', label: 'Teléfono', value: store.phone || 'No definido' },
-            ].map((row, i) => (
-              <View key={i} style={styles.storeInfoRow}>
-                <Ionicons name={row.icon as any} size={18} color={PURPLE} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.storeInfoLabel}>{row.label}</Text>
-                  <Text style={styles.storeInfoValue}>{row.value}</Text>
+              {order.payment_method === 'pago_movil' && (
+                <View style={styles.refBanner}>
+                  <Ionicons
+                    name={order.payment_reference ? 'checkmark-circle' : 'time-outline'}
+                    size={16}
+                    color={order.payment_reference ? colors.roleCommerce : colors.warning}
+                  />
+                  <Text
+                    style={[
+                      styles.refText,
+                      { color: order.payment_reference ? colors.roleCommerce : colors.textSecondary },
+                    ]}
+                  >
+                    {order.payment_reference
+                      ? `Ref. Pago Móvil reportada: #${order.payment_reference}`
+                      : 'Esperando que el cliente reporte su referencia'}
+                  </Text>
                 </View>
-              </View>
-            ))}
-          </View>
+              )}
 
-          {/* Pago Móvil P2P */}
-          <View style={[styles.storeInfoCard, { marginTop: SPACING.md }]}>
-            <View style={[styles.storeInfoRow, { borderBottomWidth: 0 }]}>
-              <Ionicons name="phone-portrait" size={18} color={PURPLE} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.storeInfoLabel}>Pago Móvil (clientes te pagan aquí)</Text>
-                {store.pago_movil?.phone ? (
+              <View style={styles.orderActionRow}>
+                {order.status === 'aceptada' && (
                   <>
-                    <Text style={styles.storeInfoValue}>{store.pago_movil.phone} · {store.pago_movil.bank || 'Sin banco'}</Text>
-                    <Text style={[styles.storeInfoLabel, { marginTop: 2 }]}>CI: {store.pago_movil.cedula || 'No definida'}</Text>
+                    <TouchableOpacity
+                      style={[styles.primaryActionBtn, { flex: 2 }, isBusy && { opacity: 0.6 }]}
+                      onPress={() => confirmPayment(order.order_id)}
+                      disabled={isBusy}
+                    >
+                      <Text style={styles.primaryActionText}>CONFIRMAR PAGO</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.rejectOutlineBtn, { flex: 1 }, isBusy && { opacity: 0.6 }]}
+                      onPress={() => setRejectOrderId(order.order_id)}
+                      disabled={isBusy}
+                    >
+                      <Text style={styles.rejectOutlineText}>Rechazar</Text>
+                    </TouchableOpacity>
                   </>
-                ) : (
-                  <Text style={[styles.storeInfoLabel, { color: colors.accent }]}>No configurado — los clientes no saben cómo pagarte</Text>
+                )}
+                {order.status === 'pagado_comercio' && (
+                  <TouchableOpacity
+                    style={[
+                      styles.primaryActionBtn,
+                      { flex: 1, backgroundColor: colors.primary },
+                      isBusy && { opacity: 0.6 },
+                    ]}
+                    onPress={() => markPreparing(order.order_id)}
+                    disabled={isBusy}
+                  >
+                    <Text style={styles.primaryActionText}>MARCAR PREPARANDO</Text>
+                  </TouchableOpacity>
                 )}
               </View>
-              <TouchableOpacity
-                style={styles.editPagoMovilBtn}
-                onPress={() => {
-                  setPagoMovilForm({
-                    phone:  store.pago_movil?.phone  || '',
-                    bank:   store.pago_movil?.bank   || '',
-                    cedula: store.pago_movil?.cedula || '',
-                  });
-                  setShowPagoMovilModal(true);
-                }}
-              >
-                <Ionicons name="pencil" size={16} color={PURPLE} />
-              </TouchableOpacity>
             </View>
-          </View>
-        </>
+          );
+        })
       )}
 
-      <Text style={styles.sectionTitle}>ACCIONES RAPIDAS</Text>
-      <View style={styles.quickActionsRow}>
-        <TouchableOpacity style={styles.quickAction} onPress={() => router.push('/(main)/service-history')}>
-          <Ionicons name="time" size={20} color={PURPLE} />
-          <Text style={styles.quickActionText}>Historial</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.quickAction} onPress={() => router.push('/(main)/chat')}>
-          <Ionicons name="chatbubbles" size={20} color={colors.primary} />
-          <Text style={styles.quickActionText}>Chat</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Add Product Modal */}
-      <Modal visible={showProductModal} animationType="slide" transparent onRequestClose={() => setShowProductModal(false)}>
-        <KeyboardAvoidingView style={styles.modalOverlay} behavior="padding" keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}>
+      {/* Pago Móvil Modal */}
+      <Modal
+        visible={showPagoMovilModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowPagoMovilModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior="padding"
+          keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}
+        >
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Agregar Producto</Text>
-              <TouchableOpacity onPress={() => setShowProductModal(false)}>
+              <Text style={styles.modalTitle}>Pago Móvil de la tienda</Text>
+              <TouchableOpacity onPress={() => setShowPagoMovilModal(false)}>
                 <Ionicons name="close" size={24} color={colors.text} />
               </TouchableOpacity>
             </View>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-              <Text style={styles.formLabel}>Nombre *</Text>
-              <TextInput style={styles.formInput} placeholder="Nombre del producto" placeholderTextColor={colors.textLight}
-                value={productForm.name} onChangeText={(t) => setProductForm(p => ({ ...p, name: t }))} />
-              <Text style={styles.formLabel}>Precio ($) *</Text>
-              <TextInput style={styles.formInput} placeholder="0.00" placeholderTextColor={colors.textLight} keyboardType="numeric"
-                value={productForm.price} onChangeText={(t) => setProductForm(p => ({ ...p, price: t }))} />
-              <Text style={styles.formLabel}>Descripción</Text>
-              <TextInput style={[styles.formInput, { minHeight: 60, textAlignVertical: 'top' }]} placeholder="Descripción..." multiline placeholderTextColor={colors.textLight}
-                value={productForm.description} onChangeText={(t) => setProductForm(p => ({ ...p, description: t }))} />
-              <Button title="AGREGAR PRODUCTO" onPress={handleAddProduct} style={{ marginTop: SPACING.lg, marginBottom: SPACING.xxl, backgroundColor: PURPLE }} />
+              <Text style={styles.formLabel}>Teléfono</Text>
+              <TextInput
+                style={styles.formInput}
+                placeholder="04121234567"
+                placeholderTextColor={colors.textLight}
+                keyboardType="phone-pad"
+                value={pagoMovilForm.phone}
+                onChangeText={(t) => setPagoMovilForm((p) => ({ ...p, phone: t }))}
+              />
+              <Text style={styles.formLabel}>Banco</Text>
+              <TextInput
+                style={styles.formInput}
+                placeholder="Banesco, Provincial..."
+                placeholderTextColor={colors.textLight}
+                value={pagoMovilForm.bank}
+                onChangeText={(t) => setPagoMovilForm((p) => ({ ...p, bank: t }))}
+              />
+              <Text style={styles.formLabel}>Cédula / RIF</Text>
+              <TextInput
+                style={styles.formInput}
+                placeholder="J-123456789"
+                placeholderTextColor={colors.textLight}
+                value={pagoMovilForm.cedula}
+                onChangeText={(t) => setPagoMovilForm((p) => ({ ...p, cedula: t }))}
+              />
+              <Button
+                title="GUARDAR PAGO MÓVIL"
+                onPress={savePagoMovil}
+                loading={savingPagoMovil}
+                style={{
+                  marginTop: SPACING.lg,
+                  marginBottom: SPACING.xl,
+                  backgroundColor: colors.roleCommerce,
+                }}
+              />
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Modal: Configurar Pago Móvil de la tienda */}
-      <Modal visible={showPagoMovilModal} animationType="slide" transparent onRequestClose={() => setShowPagoMovilModal(false)}>
-        <KeyboardAvoidingView style={styles.modalOverlay} behavior="padding" keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 24}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Datos de Pago Móvil</Text>
-              <TouchableOpacity onPress={() => setShowPagoMovilModal(false)}>
-                <Ionicons name="close" size={24} color={colors.text} />
+      {/* Reject Order Modal */}
+      <Modal
+        visible={Boolean(rejectOrderId)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setRejectOrderId(null)}
+      >
+        <View style={styles.centerModalOverlay}>
+          <View style={styles.centerModalCard}>
+            <Text style={styles.modalTitle}>Rechazar pedido</Text>
+            <Text style={styles.modalSub}>Indica un motivo opcional para el cliente:</Text>
+            <TextInput
+              style={styles.formInput}
+              placeholder="Ej: Producto agotado, local por cerrar..."
+              placeholderTextColor={colors.textLight}
+              value={rejectReason}
+              onChangeText={setRejectReason}
+            />
+            <View style={styles.orderActionRow}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => {
+                  setRejectOrderId(null);
+                  setRejectReason('');
+                }}
+              >
+                <Text style={styles.modalCancelText}>Volver</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryActionBtn, { flex: 1, backgroundColor: colors.error }]}
+                onPress={handleRejectOrder}
+              >
+                <Text style={styles.primaryActionText}>Rechazar</Text>
               </TouchableOpacity>
             </View>
-            <Text style={[styles.formLabel, { color: colors.textSecondary, marginBottom: SPACING.md }]}>
-              Los clientes usarán estos datos para pagarte al hacer un pedido.
-            </Text>
-            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-              <Text style={styles.formLabel}>Teléfono Pago Móvil</Text>
-              <TextInput style={styles.formInput} placeholder="04121234567" placeholderTextColor={colors.textLight}
-                keyboardType="phone-pad" value={pagoMovilForm.phone}
-                onChangeText={(t) => setPagoMovilForm(p => ({ ...p, phone: t }))} />
-              <Text style={styles.formLabel}>Banco</Text>
-              <TextInput style={styles.formInput} placeholder="Banesco, Provincial, Mercantil..." placeholderTextColor={colors.textLight}
-                value={pagoMovilForm.bank}
-                onChangeText={(t) => setPagoMovilForm(p => ({ ...p, bank: t }))} />
-              <Text style={styles.formLabel}>Cédula / RIF</Text>
-              <TextInput style={styles.formInput} placeholder="V-12345678" placeholderTextColor={colors.textLight}
-                value={pagoMovilForm.cedula}
-                onChangeText={(t) => setPagoMovilForm(p => ({ ...p, cedula: t }))} />
-              <Button title="GUARDAR DATOS" onPress={savePagoMovil}
-                style={{ marginTop: SPACING.lg, marginBottom: SPACING.xxl, backgroundColor: PURPLE }} />
-            </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </ScrollView>
   );
@@ -517,65 +774,141 @@ export default function ComercialDashboard() {
 
 function makeStyles(colors: XuveColors) {
   return StyleSheet.create({
-    container:          { flex: 1, backgroundColor: colors.background },
-    scrollContent:      { padding: SPACING.md, paddingBottom: 100 },
-    emptyStoreContainer:{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: SPACING.xl, backgroundColor: colors.background },
-    emptyStoreTitle:    { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text, marginTop: SPACING.md },
-    emptyStoreSubtitle: { fontSize: FONT_SIZE.md, color: colors.textSecondary, textAlign: 'center', marginTop: SPACING.sm },
-    headerRow:          { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, marginBottom: SPACING.md },
-    roleAvatar:         { width: 48, height: 48, borderRadius: 24, justifyContent: 'center', alignItems: 'center' },
-    roleLabel:          { fontSize: FONT_SIZE.xs, fontWeight: '700', letterSpacing: 2 },
-    userName:           { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
-    statsRow:           { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
-    statCard:           { flex: 1, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: SPACING.xs },
-    statValue:          { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
-    statLabel:          { fontSize: FONT_SIZE.xs, color: colors.textLight },
-    tabsRow:            { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
-    tabBtn:             { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: SPACING.sm + 2, borderRadius: BORDER_RADIUS.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-    tabText:            { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary },
-    tabCount:           { fontSize: FONT_SIZE.xs, color: colors.textLight },
-    emptyBox:           { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.xl, alignItems: 'center', gap: SPACING.sm },
-    emptyText:          { fontSize: FONT_SIZE.md, color: colors.textLight },
-    orderCard:          { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.md, marginBottom: SPACING.sm },
-    orderHeader:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.xs },
-    orderClient:        { fontSize: FONT_SIZE.md, fontWeight: '600', color: colors.text },
-    orderStatusBadge:   { paddingHorizontal: SPACING.sm, paddingVertical: 2, borderRadius: BORDER_RADIUS.full },
-    orderStatusText:    { fontSize: FONT_SIZE.xs, fontWeight: '600' },
-    orderAddress:       { fontSize: FONT_SIZE.sm, color: colors.textSecondary },
-    orderItems:         { fontSize: FONT_SIZE.xs, color: colors.textLight, marginTop: 4 },
-    acceptOrderBtn:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.xs, marginTop: SPACING.sm, paddingVertical: SPACING.sm, borderRadius: BORDER_RADIUS.lg },
-    acceptOrderText:    { color: '#fff', fontWeight: '700', fontSize: FONT_SIZE.sm, letterSpacing: 0.5 },
-    addProductBtn:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, paddingVertical: SPACING.md, borderRadius: BORDER_RADIUS.xl, borderWidth: 1.5, borderStyle: 'dashed', marginBottom: SPACING.md },
-    addProductText:     { fontWeight: '700', fontSize: FONT_SIZE.md, letterSpacing: 0.5 },
-    productCard:        { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.md, marginBottom: SPACING.sm },
-    productIcon:        { width: 44, height: 44, borderRadius: BORDER_RADIUS.lg, backgroundColor: colors.surfaceHighlight, justifyContent: 'center', alignItems: 'center' },
-    productName:        { fontSize: FONT_SIZE.md, fontWeight: '600', color: colors.text },
-    productDesc:        { fontSize: FONT_SIZE.xs, color: colors.textLight, marginTop: 2 },
-    productPrice:       { fontSize: FONT_SIZE.lg, fontWeight: 'bold', color: colors.primary },
-    storeInfoCard:        { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
-    storeInfoRow:         { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, padding: SPACING.md, borderBottomWidth: 1, borderBottomColor: colors.border },
-    storeInfoLabel:       { fontSize: FONT_SIZE.xs, color: colors.textLight },
-    storeInfoValue:       { fontSize: FONT_SIZE.md, color: colors.text, marginTop: 2 },
-    editPagoMovilBtn:     { width: 32, height: 32, borderRadius: 16, backgroundColor: PURPLE + '15', justifyContent: 'center', alignItems: 'center' },
-    p2pSection:           { marginTop: SPACING.sm, gap: SPACING.xs },
-    p2pHint:              { fontSize: FONT_SIZE.xs, color: colors.textSecondary, marginBottom: SPACING.xs },
-    p2pConfirmedBadge:    { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: SPACING.sm, backgroundColor: '#16A34A15', borderRadius: BORDER_RADIUS.lg, padding: SPACING.sm },
-    p2pConfirmedText:     { fontSize: FONT_SIZE.xs, color: '#16A34A', fontWeight: '600' },
-    acceptOrderBtnRow:    { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm },
-    modalOverlay:       { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'flex-end' },
-    modalContent:       { backgroundColor: colors.surface, borderTopLeftRadius: BORDER_RADIUS.xxl, borderTopRightRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, maxHeight: '90%', borderWidth: 1, borderColor: colors.border },
-    modalHeader:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.lg },
-    modalTitle:         { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
-    formLabel:          { fontSize: FONT_SIZE.sm, color: colors.textSecondary, marginBottom: SPACING.xs, marginTop: SPACING.md },
-    formInput:          { backgroundColor: colors.surfaceHighlight, borderWidth: 1, borderColor: colors.border, borderRadius: BORDER_RADIUS.lg, padding: SPACING.md, fontSize: FONT_SIZE.md, color: colors.text, minHeight: 48 },
-    locationSearchWrapper: { zIndex: 200 },
-    addressSelected:    { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, backgroundColor: PURPLE + '12', borderWidth: 1, borderColor: PURPLE + '50', borderRadius: BORDER_RADIUS.lg, padding: SPACING.md, minHeight: 48 },
-    addressSelectedText:{ flex: 1, fontSize: FONT_SIZE.sm, color: colors.text },
-    catChip:            { paddingHorizontal: SPACING.md, paddingVertical: SPACING.sm, borderRadius: BORDER_RADIUS.full, borderWidth: 1, borderColor: colors.border, marginRight: SPACING.sm },
-    catChipText:        { fontSize: FONT_SIZE.sm, color: colors.textSecondary, textTransform: 'capitalize' },
-    sectionTitle:       { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.textSecondary, letterSpacing: 1, marginBottom: SPACING.md },
-    quickActionsRow:    { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
-    quickAction:        { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, paddingVertical: SPACING.md },
-    quickActionText:    { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary },
+    container: { flex: 1, backgroundColor: colors.background },
+    scrollContent: { padding: SPACING.md, paddingBottom: 100 },
+    roleLabel: { fontSize: FONT_SIZE.xs, fontWeight: '700', color: colors.roleCommerce, letterSpacing: 1.5 },
+    userName: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
+    createSub: { fontSize: FONT_SIZE.sm, color: colors.textSecondary, marginTop: 4, marginBottom: SPACING.md },
+    createCard: {
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xxl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: SPACING.lg,
+    },
+    catGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs, marginBottom: SPACING.sm },
+    catChip: {
+      paddingHorizontal: SPACING.md,
+      paddingVertical: SPACING.sm,
+      borderRadius: BORDER_RADIUS.full,
+      backgroundColor: colors.surfaceHighlight,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    catChipText: { fontSize: FONT_SIZE.xs, color: colors.textSecondary },
+    addressSelected: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+      backgroundColor: colors.roleCommerce + '14',
+      borderWidth: 1,
+      borderColor: colors.roleCommerce + '50',
+      borderRadius: BORDER_RADIUS.lg,
+      padding: SPACING.md,
+      minHeight: 48,
+    },
+    addressSelectedText: { flex: 1, fontSize: FONT_SIZE.sm, color: colors.text },
+    storeHeaderCard: {
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xxl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: SPACING.md,
+      marginBottom: SPACING.md,
+      gap: SPACING.md,
+    },
+    headerTopRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md },
+    roleAvatar: { width: 48, height: 48, borderRadius: 24, justifyContent: 'center', alignItems: 'center' },
+    storeAddressText: { fontSize: FONT_SIZE.xs, color: colors.textSecondary, marginTop: 2 },
+    openToggleCol: { alignItems: 'center', gap: 2 },
+    openLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
+    pagoMovilStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+      backgroundColor: colors.surfaceHighlight,
+      borderRadius: BORDER_RADIUS.lg,
+      padding: SPACING.sm + 2,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    pagoMovilLabel: { fontSize: 10, fontWeight: '700', color: colors.textLight, textTransform: 'uppercase' },
+    pagoMovilValue: { fontSize: FONT_SIZE.xs, color: colors.text, marginTop: 2 },
+    editPagoBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: SPACING.sm + 2,
+      paddingVertical: SPACING.xs + 2,
+      borderRadius: BORDER_RADIUS.full,
+      backgroundColor: colors.roleCommerce + '18',
+    },
+    editPagoText: { fontSize: FONT_SIZE.xs, fontWeight: '700', color: colors.roleCommerce },
+    statsRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
+    statCard: { flex: 1, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: SPACING.xs },
+    statValue: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
+    statLabel: { fontSize: FONT_SIZE.xs, color: colors.textLight },
+    quickNavRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
+    quickNavCard: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: SPACING.xs,
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xl,
+      borderWidth: 1,
+      borderColor: colors.roleCommerce + '50',
+      paddingVertical: SPACING.md,
+    },
+    quickNavText: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.text },
+    sectionTitle: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.textSecondary, letterSpacing: 1, marginBottom: SPACING.sm },
+    emptyBox: { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.lg, alignItems: 'center', gap: SPACING.xs, marginBottom: SPACING.md },
+    emptyText: { fontSize: FONT_SIZE.sm, color: colors.textLight },
+    orderCard: { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: colors.border, padding: SPACING.md, marginBottom: SPACING.sm, gap: 6 },
+    orderHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: SPACING.sm },
+    orderIdText: { fontSize: FONT_SIZE.md, fontWeight: '700', color: colors.text },
+    orderAddress: { fontSize: FONT_SIZE.sm, color: colors.textSecondary },
+    orderItems: { fontSize: FONT_SIZE.xs, color: colors.textLight },
+    refBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: colors.surfaceHighlight,
+      borderRadius: BORDER_RADIUS.lg,
+      padding: SPACING.sm,
+      marginTop: 2,
+    },
+    refText: { fontSize: FONT_SIZE.xs, fontWeight: '600', flex: 1 },
+    orderActionRow: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.xs },
+    primaryActionBtn: {
+      backgroundColor: colors.roleCommerce,
+      borderRadius: BORDER_RADIUS.lg,
+      paddingVertical: SPACING.sm + 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    primaryActionText: { color: '#FFFFFF', fontSize: FONT_SIZE.xs, fontWeight: '700', letterSpacing: 0.6 },
+    rejectOutlineBtn: {
+      borderWidth: 1,
+      borderColor: colors.error + '60',
+      backgroundColor: colors.error + '12',
+      borderRadius: BORDER_RADIUS.lg,
+      paddingVertical: SPACING.sm + 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    rejectOutlineText: { color: colors.error, fontSize: FONT_SIZE.xs, fontWeight: '700' },
+    modalOverlay: { flex: 1, backgroundColor: colors.overlay, justifyContent: 'flex-end' },
+    modalContent: { backgroundColor: colors.surface, borderTopLeftRadius: BORDER_RADIUS.xxl, borderTopRightRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, maxHeight: '85%', borderWidth: 1, borderColor: colors.border },
+    modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.md },
+    modalTitle: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
+    modalSub: { fontSize: FONT_SIZE.sm, color: colors.textSecondary },
+    formLabel: { fontSize: FONT_SIZE.sm, color: colors.textSecondary, marginBottom: SPACING.xs, marginTop: SPACING.md },
+    formInput: { backgroundColor: colors.surfaceHighlight, borderWidth: 1, borderColor: colors.border, borderRadius: BORDER_RADIUS.lg, padding: SPACING.md, fontSize: FONT_SIZE.md, color: colors.text, minHeight: 48 },
+    centerModalOverlay: { flex: 1, backgroundColor: colors.overlay, justifyContent: 'center', alignItems: 'center', padding: SPACING.lg },
+    centerModalCard: { width: '100%', maxWidth: 400, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, borderWidth: 1, borderColor: colors.border, gap: SPACING.sm },
+    modalCancelBtn: { flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: BORDER_RADIUS.lg, paddingVertical: SPACING.sm + 2, alignItems: 'center', justifyContent: 'center' },
+    modalCancelText: { fontSize: FONT_SIZE.xs, fontWeight: '600', color: colors.textSecondary },
   });
 }

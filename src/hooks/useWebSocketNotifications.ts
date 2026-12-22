@@ -4,18 +4,13 @@
  * Conecta al endpoint WS /ws/notifications?token=<JWT> y expone los
  * eventos de servidor como un array reactivo. El hook reconecta
  * automáticamente con back-off exponencial si la conexión se cae.
- *
- * Uso:
- *   const { events, isConnected } = useWebSocketNotifications();
  */
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
-import { BACKEND_URL } from '../config/backend';
+import { getToken } from '../lib/api';
 
-const DEFAULT_BACKEND_URL = BACKEND_URL;
-const ACCESS_TOKEN_KEY = 'omni_access_token';
+const DEFAULT_BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || 'http://localhost:8001';
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 
@@ -50,11 +45,11 @@ export function useWebSocketNotifications(): UseWebSocketNotificationsResult {
 
   const connect = useCallback(async () => {
     if (!isMounted.current) return;
-    if (Platform.OS === 'web') return; // WebSocket on web uses browser WS — skip for now
+    if (Platform.OS === 'web') return;
 
     let token: string | null = null;
     try {
-      token = await SecureStore.getItemAsync(ACCESS_TOKEN_KEY);
+      token = await getToken();
     } catch {
       return;
     }
@@ -75,7 +70,7 @@ export function useWebSocketNotifications(): UseWebSocketNotificationsResult {
       try {
         const payload: WsNotificationEvent = JSON.parse(e.data);
         if (payload.event === 'ping' || payload.event === 'connected') return;
-        setEvents((prev) => [payload, ...prev].slice(0, 50)); // keep last 50
+        setEvents((prev) => [payload, ...prev].slice(0, 50));
       } catch { /* malformed frame — ignore */ }
     };
 
@@ -88,10 +83,8 @@ export function useWebSocketNotifications(): UseWebSocketNotificationsResult {
       setIsConnected(false);
       wsRef.current = null;
 
-      // 4001 = Unauthorized — don't reconnect (token invalid/expired)
       if (e.code === 4001) return;
 
-      // Exponential back-off
       const delay = Math.min(reconnectDelay.current, MAX_RECONNECT_DELAY_MS);
       reconnectDelay.current = Math.min(delay * 2, MAX_RECONNECT_DELAY_MS);
       reconnectTimer.current = setTimeout(() => {
@@ -108,7 +101,7 @@ export function useWebSocketNotifications(): UseWebSocketNotificationsResult {
       isMounted.current = false;
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       if (wsRef.current) {
-        wsRef.current.onclose = null; // prevent reconnect on deliberate close
+        wsRef.current.onclose = null;
         wsRef.current.close();
       }
     };

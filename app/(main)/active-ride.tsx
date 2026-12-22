@@ -7,6 +7,9 @@ import {
   TouchableOpacity,
   Alert,
   ActivityIndicator,
+  Modal,
+  TextInput,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -17,6 +20,9 @@ import api from '../../src/lib/api';
 import OmniMapView from '../../src/components/OmniMapView';
 import { useCurrentLocation } from '../../src/hooks/useCurrentLocation';
 import { API_ROUTES, normalizeServiceStatus, type CanonicalServiceStatus } from '../../src/lib/api-contract';
+import { useAuthStore } from '../../src/stores/authStore';
+import { getSafeErrorMessage } from '../../src/utils/security';
+import { getLocalRatedServiceIds, markLocalServiceRated } from '../../src/utils/ratedServices';
 import type { RideQuote } from '../../src/features/rides';
 
 interface ActiveService {
@@ -65,7 +71,7 @@ type QuoteApiResponse = {
   };
 };
 
-type ServiceAction = 'confirm_arrival' | 'confirm_payment';
+type ServiceAction = 'confirm_arrival' | 'confirm_payment' | 'cancel' | 'impugn' | 'rate';
 
 const POLL_INTERVAL_MS = 15000;
 
@@ -229,6 +235,7 @@ export default function ActiveRideScreen() {
   const params = useLocalSearchParams();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
+  const { user } = useAuthStore();
   const { location: userLocation } = useCurrentLocation();
 
   const serviceId = typeof params.serviceId === 'string' ? params.serviceId : undefined;
@@ -243,6 +250,14 @@ export default function ActiveRideScreen() {
   const [routeLoading, setRouteLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState<ServiceAction | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [showImpugnModal, setShowImpugnModal] = useState(false);
+  const [impugnReason, setImpugnReason] = useState('');
+  const [ratingScore, setRatingScore] = useState(5);
+  const [ratingComment, setRatingComment] = useState('');
+  const [alreadyRated, setAlreadyRated] = useState(false);
 
   const loadService = useCallback(
     async ({ silent = false }: { silent?: boolean } = {}) => {
@@ -456,6 +471,91 @@ export default function ActiveRideScreen() {
     },
     [loadService, paramPayment, paramType, paramVehicle, service],
   );
+
+  useEffect(() => {
+    if (!service?.service_id || !user?.user_id) return;
+    getLocalRatedServiceIds(user.user_id).then((ids) => {
+      if (ids.has(service.service_id)) {
+        setAlreadyRated(true);
+      }
+    });
+  }, [service?.service_id, user?.user_id]);
+
+  const notify = (title: string, msg: string) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}\n\n${msg}`);
+    } else {
+      Alert.alert(title, msg);
+    }
+  };
+
+  const handleCancelService = useCallback(async () => {
+    if (!service) return;
+    setActionLoading('cancel');
+    try {
+      await api.post(API_ROUTES.services.cancel(service.service_id), {
+        reason: cancelReason.trim() || undefined,
+      });
+      setShowCancelModal(false);
+      setCancelReason('');
+      await loadService({ silent: true });
+      notify('Servicio cancelado', 'Tu solicitud fue cancelada correctamente.');
+    } catch (error: unknown) {
+      notify('Error', getSafeErrorMessage(error, 'No se pudo cancelar el servicio.'));
+    } finally {
+      setActionLoading(null);
+    }
+  }, [cancelReason, loadService, service]);
+
+  const handleImpugnService = useCallback(async () => {
+    if (!service) return;
+    if (!impugnReason.trim()) {
+      notify('Error', 'Debes indicar el motivo de la impugnación.');
+      return;
+    }
+    setActionLoading('impugn');
+    try {
+      await api.post(API_ROUTES.services.impugn(service.service_id), {
+        reason: impugnReason.trim(),
+      });
+      setShowImpugnModal(false);
+      setImpugnReason('');
+      await loadService({ silent: true });
+      notify('Impugnación enviada', 'Un administrador revisará el caso.');
+    } catch (error: unknown) {
+      notify('Error', getSafeErrorMessage(error, 'No se pudo enviar la impugnación.'));
+    } finally {
+      setActionLoading(null);
+    }
+  }, [impugnReason, loadService, service]);
+
+  const handleRateService = useCallback(async () => {
+    if (!service) return;
+    setActionLoading('rate');
+    try {
+      await api.post(API_ROUTES.services.rate(service.service_id), {
+        score: ratingScore,
+        comment: ratingComment.trim() || undefined,
+      });
+      if (user?.user_id) {
+        await markLocalServiceRated(user.user_id, service.service_id);
+      }
+      setAlreadyRated(true);
+      notify('¡Gracias!', 'Calificación registrada correctamente.');
+    } catch (error: unknown) {
+      notify('Error', getSafeErrorMessage(error, 'No se pudo registrar la calificación.'));
+    } finally {
+      setActionLoading(null);
+    }
+  }, [ratingComment, ratingScore, service, user?.user_id]);
+
+  const canCancel =
+    normalizedStatus === 'solicitado' ||
+    normalizedStatus === 'asignado' ||
+    normalizedStatus === 'conductor_llego';
+
+  const canImpugn = normalizedStatus === 'pending_release';
+  const canRate = normalizedStatus === 'finalizado' && Boolean(service?.driver_id) && !alreadyRated;
 
   if (loading) {
     return (
@@ -694,6 +794,65 @@ export default function ActiveRideScreen() {
                 </>
               )}
             </TouchableOpacity>
+            {canImpugn ? (
+              <TouchableOpacity
+                style={[styles.secondaryActionButton, { marginTop: SPACING.sm }]}
+                disabled={Boolean(actionLoading)}
+                onPress={() => setShowImpugnModal(true)}
+              >
+                <Ionicons name="warning-outline" size={18} color={colors.error} />
+                <Text style={styles.secondaryActionErrorText}>Impugnar cobro / viaje</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
+
+        {canCancel ? (
+          <TouchableOpacity
+            style={styles.cancelServiceBtn}
+            disabled={Boolean(actionLoading)}
+            onPress={() => setShowCancelModal(true)}
+          >
+            <Ionicons name="close-circle-outline" size={18} color={colors.error} />
+            <Text style={styles.cancelServiceText}>Cancelar servicio</Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {canRate ? (
+          <View style={styles.actionCard}>
+            <Text style={styles.cardTitle}>Califica tu experiencia</Text>
+            <Text style={styles.cardSubtitle}>
+              El viaje finalizó. Califica a tu conductor para completar el ciclo.
+            </Text>
+            <View style={styles.ratingRow}>
+              {[1, 2, 3, 4, 5].map((star) => (
+                <TouchableOpacity key={star} onPress={() => setRatingScore(star)}>
+                  <Ionicons
+                    name={star <= ratingScore ? 'star' : 'star-outline'}
+                    size={30}
+                    color={colors.primary}
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Comentario opcional..."
+              placeholderTextColor={colors.textLight}
+              value={ratingComment}
+              onChangeText={setRatingComment}
+            />
+            <TouchableOpacity
+              style={[styles.primaryActionButton, { marginTop: SPACING.sm }]}
+              disabled={Boolean(actionLoading)}
+              onPress={handleRateService}
+            >
+              {actionLoading === 'rate' ? (
+                <ActivityIndicator size="small" color={colors.textOnPrimary} />
+              ) : (
+                <Text style={styles.primaryActionText}>Enviar calificación</Text>
+              )}
+            </TouchableOpacity>
           </View>
         ) : null}
 
@@ -727,16 +886,13 @@ export default function ActiveRideScreen() {
             <TouchableOpacity
               style={[styles.actionBtn, !service.driver_id && styles.actionBtnDisabled]}
               disabled={!service.driver_id}
-              onPress={() =>
-                router.push({
-                  pathname: '/(main)/chat',
-                  params: {
-                    serviceId: service.service_id,
-                    serviceType: service.service_type || paramType || 'ride',
-                    providerId: service.driver_id || '',
-                  },
-                })
-              }
+              onPress={() => {
+                const st = encodeURIComponent(service.service_type || paramType || 'ride');
+                const pid = service.driver_id
+                  ? `&providerId=${encodeURIComponent(service.driver_id)}`
+                  : '';
+                router.push(`/chat/${service.service_id}?serviceType=${st}${pid}`);
+              }}
             >
               <Ionicons
                 name="chatbubble"
@@ -762,6 +918,87 @@ export default function ActiveRideScreen() {
           </View>
         </View>
       </ScrollView>
+
+      {/* Cancel Modal */}
+      <Modal
+        visible={showCancelModal}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowCancelModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Cancelar servicio</Text>
+            <Text style={styles.modalSubtitle}>Puedes indicar un motivo opcional:</Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Ej: Cambio de planes, demora..."
+              placeholderTextColor={colors.textLight}
+              value={cancelReason}
+              onChangeText={setCancelReason}
+            />
+            <View style={styles.modalBtnRow}>
+              <TouchableOpacity
+                style={styles.modalBtnSecondary}
+                onPress={() => setShowCancelModal(false)}
+              >
+                <Text style={styles.modalBtnSecondaryText}>Volver</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.modalBtnDanger}
+                onPress={handleCancelService}
+                disabled={actionLoading === 'cancel'}
+              >
+                <Text style={styles.modalBtnDangerText}>
+                  {actionLoading === 'cancel' ? 'Cancelando...' : 'Confirmar'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Impugn Modal */}
+      <Modal
+        visible={showImpugnModal}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowImpugnModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Impugnar cobro</Text>
+            <Text style={styles.modalSubtitle}>
+              Si el conductor marcó el viaje finalizado sin llegar o hubo un problema, describe qué ocurrió:
+            </Text>
+            <TextInput
+              style={[styles.modalInput, { minHeight: 80, textAlignVertical: 'top' }]}
+              placeholder="Describe el motivo..."
+              placeholderTextColor={colors.textLight}
+              value={impugnReason}
+              onChangeText={setImpugnReason}
+              multiline
+            />
+            <View style={styles.modalBtnRow}>
+              <TouchableOpacity
+                style={styles.modalBtnSecondary}
+                onPress={() => setShowImpugnModal(false)}
+              >
+                <Text style={styles.modalBtnSecondaryText}>Cerrar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.modalBtnDanger}
+                onPress={handleImpugnService}
+                disabled={actionLoading === 'impugn'}
+              >
+                <Text style={styles.modalBtnDangerText}>
+                  {actionLoading === 'impugn' ? 'Enviando...' : 'Impugnar'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1057,5 +1294,77 @@ function makeStyles(colors: XuveColors) {
     actionBtnDisabled: { opacity: 0.55 },
     actionBtnText: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.primary },
     actionBtnTextDisabled: { color: colors.textLight },
+    secondaryActionButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: SPACING.xs,
+      borderRadius: BORDER_RADIUS.xl,
+      paddingVertical: SPACING.md,
+      borderWidth: 1,
+      borderColor: colors.error + '60',
+      backgroundColor: colors.error + '12',
+    },
+    secondaryActionErrorText: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.error },
+    cancelServiceBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: SPACING.xs,
+      paddingVertical: SPACING.md,
+      borderRadius: BORDER_RADIUS.xl,
+      borderWidth: 1,
+      borderColor: colors.error + '50',
+      backgroundColor: colors.surface,
+    },
+    cancelServiceText: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.error },
+    ratingRow: { flexDirection: 'row', justifyContent: 'center', gap: SPACING.sm, marginBottom: SPACING.md },
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: SPACING.lg,
+    },
+    modalCard: {
+      width: '100%',
+      maxWidth: 400,
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xxl,
+      padding: SPACING.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      gap: SPACING.sm,
+    },
+    modalTitle: { fontSize: FONT_SIZE.lg, fontWeight: 'bold', color: colors.text },
+    modalSubtitle: { fontSize: FONT_SIZE.sm, color: colors.textSecondary, lineHeight: 19 },
+    modalInput: {
+      backgroundColor: colors.surfaceHighlight,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: BORDER_RADIUS.lg,
+      padding: SPACING.md,
+      fontSize: FONT_SIZE.sm,
+      color: colors.text,
+      minHeight: 46,
+    },
+    modalBtnRow: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm },
+    modalBtnSecondary: {
+      flex: 1,
+      paddingVertical: SPACING.md,
+      borderRadius: BORDER_RADIUS.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+    },
+    modalBtnSecondaryText: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary },
+    modalBtnDanger: {
+      flex: 1,
+      paddingVertical: SPACING.md,
+      borderRadius: BORDER_RADIUS.xl,
+      backgroundColor: colors.error,
+      alignItems: 'center',
+    },
+    modalBtnDangerText: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: '#FFFFFF' },
   });
 }

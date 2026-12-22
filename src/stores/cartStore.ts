@@ -14,9 +14,15 @@ export interface CartItem extends CartProduct {
   quantity: number;
 }
 
+export interface AddCartItemResult {
+  added: boolean;
+  reason?: 'MULTI_STORE';
+}
+
 interface CartState {
   items: CartItem[];
-  addItem: (product: CartProduct) => void;
+  addItem: (product: CartProduct) => AddCartItemResult;
+  replaceWithItem: (product: CartProduct) => void;
   removeItem: (productId: string) => void;
   updateQuantity: (productId: string, quantity: number) => void;
   clearCart: () => void;
@@ -27,7 +33,12 @@ interface CartState {
 export const useCartStore = create<CartState>((set, get) => ({
   items: [],
 
-  addItem: (product) =>
+  addItem: (product) => {
+    const current = get().items;
+    if (current.length > 0 && current[0].store_id !== product.store_id) {
+      return { added: false, reason: 'MULTI_STORE' };
+    }
+
     set((state) => {
       const existing = state.items.find((i) => i.product_id === product.product_id);
       if (existing) {
@@ -40,7 +51,12 @@ export const useCartStore = create<CartState>((set, get) => ({
         };
       }
       return { items: [...state.items, { ...product, quantity: 1 }] };
-    }),
+    });
+
+    return { added: true };
+  },
+
+  replaceWithItem: (product) => set({ items: [{ ...product, quantity: 1 }] }),
 
   removeItem: (productId) =>
     set((state) => ({

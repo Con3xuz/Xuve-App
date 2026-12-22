@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -14,11 +14,14 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../src/stores/authStore';
 import { Button, Input } from '../../src/components/ui';
-import { COLORS, SPACING, FONT_SIZE, BORDER_RADIUS } from '../../src/constants/theme';
+import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../../src/constants/theme';
+import { useTheme } from '../../src/context/ThemeContext';
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
   const { forgotPassword } = useAuthStore();
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
 
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
@@ -30,7 +33,7 @@ export default function ForgotPasswordScreen() {
       setError('El correo es requerido');
       return;
     }
-    if (!/\S+@\S+\.\S+/.test(email)) {
+    if (!/\S+@\S+\.\S+/.test(email.trim())) {
       setError('Correo inválido');
       return;
     }
@@ -38,13 +41,11 @@ export default function ForgotPasswordScreen() {
     setLoading(true);
     try {
       await forgotPassword(email.trim().toLowerCase());
-      // Respuesta uniforme del backend: no revela si el email existe.
       setSent(true);
-    } catch (e: any) {
-      const msg = e.message || 'No se pudo enviar el correo';
-      if (Platform.OS === 'web') {
-        window.alert(msg);
-      } else {
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'No se pudo enviar el correo';
+      setError(msg);
+      if (Platform.OS !== 'web') {
         Alert.alert('Error', msg);
       }
     } finally {
@@ -63,18 +64,16 @@ export default function ForgotPasswordScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {/* Back */}
           <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={24} color={COLORS.text} />
+            <Ionicons name="arrow-back" size={24} color={colors.text} />
           </TouchableOpacity>
 
-          {/* Header */}
           <View style={styles.header}>
             <View style={styles.iconCircle}>
               <Ionicons
                 name={sent ? 'mail-open-outline' : 'lock-closed-outline'}
                 size={36}
-                color={COLORS.primary}
+                color={colors.primary}
               />
             </View>
             <Text style={styles.title}>
@@ -87,7 +86,6 @@ export default function ForgotPasswordScreen() {
             </Text>
           </View>
 
-          {/* Form / Confirmación */}
           {!sent ? (
             <View style={styles.formContainer}>
               <Input
@@ -109,11 +107,23 @@ export default function ForgotPasswordScreen() {
                 loading={loading}
                 style={styles.submitButton}
               />
+              <TouchableOpacity
+                style={styles.tokenLinkButton}
+                onPress={() => router.push('/(auth)/reset-password')}
+              >
+                <Text style={styles.tokenLinkText}>¿Ya tienes un código o token?</Text>
+              </TouchableOpacity>
             </View>
           ) : (
             <View style={styles.formContainer}>
               <Button
+                title="TENGO EL TOKEN DE RECUPERACIÓN"
+                onPress={() => router.push('/(auth)/reset-password')}
+                style={{ marginBottom: SPACING.sm }}
+              />
+              <Button
                 title="VOLVER A INICIAR SESIÓN"
+                variant="outline"
                 onPress={() => router.replace('/(auth)/login')}
               />
               <TouchableOpacity
@@ -125,7 +135,6 @@ export default function ForgotPasswordScreen() {
             </View>
           )}
 
-          {/* Footer */}
           {!sent && (
             <View style={styles.footer}>
               <Text style={styles.footerText}>¿Recordaste tu contraseña?</Text>
@@ -140,87 +149,34 @@ export default function ForgotPasswordScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-  keyboardView: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    padding: SPACING.lg,
-    justifyContent: 'center',
-  },
-  backButton: {
-    position: 'absolute',
-    top: SPACING.lg,
-    left: SPACING.lg,
-    padding: SPACING.xs,
-  },
-  header: {
-    alignItems: 'center',
-    marginBottom: SPACING.xl,
-  },
-  iconCircle: {
-    width: 88,
-    height: 88,
-    borderRadius: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.primary + '15',
-    borderWidth: 2,
-    borderColor: COLORS.primary + '40',
-    marginBottom: SPACING.lg,
-  },
-  title: {
-    fontSize: FONT_SIZE.xxl,
-    fontWeight: 'bold',
-    color: COLORS.text,
-    letterSpacing: 2,
-    textAlign: 'center',
-  },
-  subtitle: {
-    fontSize: FONT_SIZE.md,
-    color: COLORS.textSecondary,
-    marginTop: SPACING.sm,
-    textAlign: 'center',
-    lineHeight: 22,
-    paddingHorizontal: SPACING.sm,
-  },
-  formContainer: {
-    backgroundColor: COLORS.surface,
-    borderRadius: BORDER_RADIUS.xxl,
-    padding: SPACING.lg,
-    borderWidth: 1,
-    borderColor: COLORS.primary + '20',
-    marginBottom: SPACING.xl,
-  },
-  submitButton: {
-    marginTop: SPACING.sm,
-  },
-  resendButton: {
-    marginTop: SPACING.md,
-    alignItems: 'center',
-  },
-  resendText: {
-    fontSize: FONT_SIZE.md,
-    color: COLORS.primary,
-    fontWeight: '600',
-  },
-  footer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: SPACING.xs,
-  },
-  footerText: {
-    fontSize: FONT_SIZE.md,
-    color: COLORS.textSecondary,
-  },
-  linkText: {
-    fontSize: FONT_SIZE.md,
-    color: COLORS.primary,
-    fontWeight: '600',
-  },
-});
+function makeStyles(colors: XuveColors) {
+  return StyleSheet.create({
+    container: { flex: 1, backgroundColor: colors.background },
+    keyboardView: { flex: 1 },
+    scrollContent: { flexGrow: 1, padding: SPACING.lg, justifyContent: 'center' },
+    backButton: { position: 'absolute', top: SPACING.lg, left: SPACING.lg, padding: SPACING.xs, zIndex: 10 },
+    header: { alignItems: 'center', marginBottom: SPACING.xl },
+    iconCircle: {
+      width: 88,
+      height: 88,
+      borderRadius: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.primary + '15',
+      borderWidth: 2,
+      borderColor: colors.primary + '40',
+      marginBottom: SPACING.lg,
+    },
+    title: { fontSize: FONT_SIZE.xxl, fontWeight: 'bold', color: colors.text, letterSpacing: 2, textAlign: 'center' },
+    subtitle: { fontSize: FONT_SIZE.md, color: colors.textSecondary, marginTop: SPACING.sm, textAlign: 'center', lineHeight: 22, paddingHorizontal: SPACING.sm },
+    formContainer: { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, borderWidth: 1, borderColor: colors.primary + '20', marginBottom: SPACING.xl },
+    submitButton: { marginTop: SPACING.sm },
+    tokenLinkButton: { marginTop: SPACING.md, alignItems: 'center' },
+    tokenLinkText: { fontSize: FONT_SIZE.sm, color: colors.secondary, fontWeight: '600' },
+    resendButton: { marginTop: SPACING.md, alignItems: 'center' },
+    resendText: { fontSize: FONT_SIZE.md, color: colors.primary, fontWeight: '600' },
+    footer: { flexDirection: 'row', justifyContent: 'center', gap: SPACING.xs },
+    footerText: { fontSize: FONT_SIZE.md, color: colors.textSecondary },
+    linkText: { fontSize: FONT_SIZE.md, color: colors.primary, fontWeight: '600' },
+  });
+}

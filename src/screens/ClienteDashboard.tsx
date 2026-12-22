@@ -8,6 +8,8 @@ import {
   RefreshControl,
   Alert,
   ActivityIndicator,
+  Modal,
+  Platform,
   TextInput,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -20,6 +22,8 @@ import LocationSearchInput from '../components/LocationSearchInput';
 import { useCurrentLocation } from '../hooks/useCurrentLocation';
 import api from '../lib/api';
 import { API_ROUTES } from '../lib/api-contract';
+import { getSafeErrorMessage } from '../utils/security';
+import { getLocalRatedServiceIds, markLocalServiceRated } from '../utils/ratedServices';
 import {
   PAYMENT_OPTIONS,
   VEHICLE_OPTIONS,
@@ -145,14 +149,55 @@ export default function ClienteDashboard() {
   const [isCoverageLoading, setIsCoverageLoading] = useState(false);
   const [isQuoteLoading, setIsQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [pendingRatingRide, setPendingRatingRide] = useState<any | null>(null);
+  const [ratingModalVisible, setRatingModalVisible] = useState(false);
+  const [ratingDismissedForSession, setRatingDismissedForSession] = useState(false);
+  const [ratingScore, setRatingScore] = useState(5);
+  const [ratingComment, setRatingComment] = useState('');
+  const [submittingRating, setSubmittingRating] = useState(false);
 
   const walletBalance = user?.wallet_balance || 0;
   const walletHeld = user?.wallet_held || 0;
   const availableBalance = walletBalance - walletHeld;
 
+  const checkUnratedFinalizedRide = useCallback(
+    async (forceOpen = false) => {
+      if (!user?.user_id) return;
+      try {
+        const [historyRes, localRated] = await Promise.all([
+          api.get(API_ROUTES.services.history),
+          getLocalRatedServiceIds(user.user_id),
+        ]);
+        const history = Array.isArray(historyRes.data) ? historyRes.data : [];
+        const unrated = history.find(
+          (item: any) =>
+            item.status === 'finalizado' &&
+            item.driver_id &&
+            !item.rated &&
+            !localRated.has(String(item.service_id))
+        );
+        if (unrated) {
+          setPendingRatingRide(unrated);
+          if (forceOpen || !ratingDismissedForSession) {
+            setRatingScore(5);
+            setRatingComment('');
+            setRatingModalVisible(true);
+          }
+        }
+      } catch {
+        // Silent check failure
+      }
+    },
+    [ratingDismissedForSession, user?.user_id]
+  );
+
+  useEffect(() => {
+    checkUnratedFinalizedRide(false);
+  }, [checkUnratedFinalizedRide]);
+
   const onRefresh = async () => {
     setRefreshing(true);
-    await refreshUser();
+    await Promise.all([refreshUser(), checkUnratedFinalizedRide(false)]);
     setRefreshing(false);
   };
 
@@ -173,10 +218,44 @@ export default function ClienteDashboard() {
 
   useEffect(() => {
     if (isError && error) {
-      Alert.alert('Error', error.message);
+      const msg = error.message || 'No se pudo solicitar el viaje';
+      if (msg.toLowerCase().includes('calificar')) {
+        setRatingDismissedForSession(false);
+        checkUnratedFinalizedRide(true);
+      } else if (Platform.OS === 'web') {
+        window.alert(msg);
+      } else {
+        Alert.alert('Error', msg);
+      }
       reset();
     }
-  }, [isError, error, reset]);
+  }, [checkUnratedFinalizedRide, isError, error, reset]);
+
+  const handleSubmitPendingRating = async () => {
+    if (!pendingRatingRide || !user?.user_id) return;
+    setSubmittingRating(true);
+    try {
+      await api.post(API_ROUTES.services.rate(pendingRatingRide.service_id), {
+        score: ratingScore,
+        comment: ratingComment.trim() || undefined,
+      });
+      await markLocalServiceRated(user.user_id, String(pendingRatingRide.service_id));
+      setRatingModalVisible(false);
+      setPendingRatingRide(null);
+      if (Platform.OS !== 'web') {
+        Alert.alert('¡Gracias!', 'Calificación registrada. Ya puedes solicitar tu próximo viaje.');
+      }
+    } catch (err: unknown) {
+      const msg = getSafeErrorMessage(err, 'No se pudo enviar la calificación.');
+      if (Platform.OS === 'web') {
+        window.alert(msg);
+      } else {
+        Alert.alert('Error', msg);
+      }
+    } finally {
+      setSubmittingRating(false);
+    }
+  };
 
   useEffect(() => {
     if (!origin) {
@@ -675,6 +754,16 @@ export default function ClienteDashboard() {
         </View>
         <Ionicons name="chevron-forward" size={20} color={colors.textLight} />
       </TouchableOpacity>
+      <TouchableOpacity style={styles.serviceLink} onPress={() => router.push('/(main)/orders')}>
+        <View style={[styles.serviceLinkIcon, { backgroundColor: colors.roleCommerce + '25' }]}>
+          <Ionicons name="receipt" size={24} color={colors.roleCommerce} />
+        </View>
+        <View style={styles.serviceLinkContent}>
+          <Text style={styles.serviceLinkTitle}>Mis Pedidos</Text>
+          <Text style={styles.serviceLinkDesc}>Seguimiento, Pago Móvil y calificación</Text>
+        </View>
+        <Ionicons name="chevron-forward" size={20} color={colors.textLight} />
+      </TouchableOpacity>
     </View>
   );
 
@@ -737,6 +826,82 @@ export default function ClienteDashboard() {
       <TouchableOpacity style={styles.sosButton} onPress={() => Alert.alert('SOS', 'Alerta SOS enviada')}>
         <Ionicons name="warning" size={20} color="#fff" />
       </TouchableOpacity>
+
+      {/* Pending Rating Modal */}
+      <Modal
+        visible={ratingModalVisible && Boolean(pendingRatingRide)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => {
+          setRatingDismissedForSession(true);
+          setRatingModalVisible(false);
+        }}
+      >
+        <View style={styles.ratingOverlay}>
+          <View style={styles.ratingCard}>
+            <View style={styles.ratingHeader}>
+              <Ionicons name="star" size={28} color={colors.primary} />
+              <Text style={styles.ratingTitle}>Califica tu último viaje</Text>
+              <Text style={styles.ratingSubtitle}>
+                Para seguir solicitando viajes, cuéntanos cómo te fue con tu conductor.
+              </Text>
+            </View>
+
+            {pendingRatingRide && (
+              <View style={styles.ratingRouteBox}>
+                <Text style={styles.ratingRouteText} numberOfLines={1}>
+                  Origen: {pendingRatingRide.pickup_address || 'Recogida'}
+                </Text>
+                <Text style={styles.ratingRouteText} numberOfLines={1}>
+                  Destino: {pendingRatingRide.dropoff_address || 'Destino'}
+                </Text>
+              </View>
+            )}
+
+            <View style={styles.ratingStarsRow}>
+              {[1, 2, 3, 4, 5].map((star) => (
+                <TouchableOpacity key={star} onPress={() => setRatingScore(star)}>
+                  <Ionicons
+                    name={star <= ratingScore ? 'star' : 'star-outline'}
+                    size={34}
+                    color={colors.primary}
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TextInput
+              style={styles.ratingCommentInput}
+              placeholder="Comentario opcional..."
+              placeholderTextColor={colors.textLight}
+              value={ratingComment}
+              onChangeText={setRatingComment}
+              multiline
+            />
+
+            <View style={styles.ratingActions}>
+              <TouchableOpacity
+                style={styles.ratingLaterBtn}
+                onPress={() => {
+                  setRatingDismissedForSession(true);
+                  setRatingModalVisible(false);
+                }}
+              >
+                <Text style={styles.ratingLaterText}>Más tarde</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.ratingSubmitBtn, submittingRating && { opacity: 0.6 }]}
+                onPress={handleSubmitPendingRating}
+                disabled={submittingRating}
+              >
+                <Text style={styles.ratingSubmitText}>
+                  {submittingRating ? 'Enviando...' : 'Calificar'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </>
   );
 }
@@ -1225,5 +1390,62 @@ function makeStyles(colors: XuveColors) {
       fontWeight: '600',
       color: colors.textSecondary,
     },
+    ratingOverlay: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: SPACING.lg,
+    },
+    ratingCard: {
+      width: '100%',
+      maxWidth: 400,
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xxl,
+      padding: SPACING.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      gap: SPACING.md,
+    },
+    ratingHeader: { alignItems: 'center', gap: SPACING.xs },
+    ratingTitle: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text, textAlign: 'center' },
+    ratingSubtitle: { fontSize: FONT_SIZE.sm, color: colors.textSecondary, textAlign: 'center', lineHeight: 19 },
+    ratingRouteBox: {
+      backgroundColor: colors.surfaceHighlight,
+      borderRadius: BORDER_RADIUS.lg,
+      padding: SPACING.sm + 2,
+      gap: 4,
+    },
+    ratingRouteText: { fontSize: FONT_SIZE.xs, color: colors.textSecondary },
+    ratingStarsRow: { flexDirection: 'row', justifyContent: 'center', gap: SPACING.sm },
+    ratingCommentInput: {
+      minHeight: 68,
+      borderRadius: BORDER_RADIUS.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceHighlight,
+      padding: SPACING.sm + 2,
+      color: colors.text,
+      fontSize: FONT_SIZE.sm,
+      textAlignVertical: 'top',
+    },
+    ratingActions: { flexDirection: 'row', gap: SPACING.sm },
+    ratingLaterBtn: {
+      flex: 1,
+      paddingVertical: SPACING.md,
+      borderRadius: BORDER_RADIUS.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+    },
+    ratingLaterText: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary },
+    ratingSubmitBtn: {
+      flex: 1,
+      paddingVertical: SPACING.md,
+      borderRadius: BORDER_RADIUS.xl,
+      backgroundColor: colors.primary,
+      alignItems: 'center',
+    },
+    ratingSubmitText: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.textOnPrimary },
   });
 }

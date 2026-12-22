@@ -11,6 +11,7 @@ import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../constants
 import { useTheme } from '../context/ThemeContext';
 import api from '../lib/api';
 import { API_ROUTES, normalizeServiceStatus } from '../lib/api-contract';
+import { getServiceStatusMeta } from '../components/StatusBadge';
 
 interface Service {
   service_id: string;
@@ -27,14 +28,6 @@ interface Service {
   fare?: number;
   created_at: string;
 }
-
-const STATUS_CONFIG: Record<string, { label: string; color: string; icon: string }> = {
-  solicitado: { label: 'Solicitado', color: '#EE921A', icon: 'search'         },
-  asignado:   { label: 'Asignado',   color: '#2EA2E5', icon: 'car'            },
-  en_curso:   { label: 'En curso',   color: '#8E71D6', icon: 'navigate'       },
-  finalizado: { label: 'Completado', color: '#4AB074', icon: 'checkmark-done' },
-  cancelado:  { label: 'Cancelado',  color: '#F36356', icon: 'close-circle'   },
-};
 
 export default function ServiceDetailScreen() {
   const router = useRouter();
@@ -86,7 +79,7 @@ export default function ServiceDetailScreen() {
   }
 
   const normalizedStatus = normalizeServiceStatus(service.status);
-  const currentStatus = STATUS_CONFIG[normalizedStatus] || STATUS_CONFIG.solicitado;
+  const currentStatus = getServiceStatusMeta(normalizedStatus);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -151,7 +144,8 @@ export default function ServiceDetailScreen() {
           <Button
             title="Chat del Servicio"
             onPress={() => {
-              const q = `?serviceType=${encodeURIComponent(service.service_type)}${service.driver_id ? `&providerId=${encodeURIComponent(service.driver_id)}` : ''}`;
+              const sType = service.service_type || 'ride';
+              const q = `?serviceType=${encodeURIComponent(sType)}${service.driver_id ? `&providerId=${encodeURIComponent(service.driver_id)}` : ''}`;
               router.push(`/chat/${service.service_id}${q}`);
             }}
             style={{ ...styles.actionButton, backgroundColor: colors.secondary }}

@@ -38,7 +38,8 @@ export default function ChatHubScreen() {
   useEffect(() => { fetchActiveServices(); }, []);
 
   const handleOpenChat = (service: ActiveService) => {
-    const q = `?serviceType=${encodeURIComponent(service.service_type)}${service.driver_id ? `&providerId=${encodeURIComponent(service.driver_id)}` : ''}`;
+    const sType = service.service_type || 'ride';
+    const q = `?serviceType=${encodeURIComponent(sType)}${service.driver_id ? `&providerId=${encodeURIComponent(service.driver_id)}` : ''}`;
     router.push(`/chat/${service.service_id}${q}`);
   };
 
