@@ -112,7 +112,7 @@ export default function SplashScreen() {
     if (!isLoading) {
       const timer = setTimeout(() => {
         router.replace(isAuthenticated && user ? '/(main)/home' : '/(auth)/login');
-      }, 3600);
+      }, 1200);
       return () => clearTimeout(timer);
     }
   }, [isLoading, isAuthenticated, user, router]);

@@ -1,10 +1,11 @@
-import React from 'react';
-import { View, StyleSheet, ViewStyle } from 'react-native';
-import { COLORS, SPACING, BORDER_RADIUS, SHADOWS } from '../../constants/theme';
+import React, { useMemo } from 'react';
+import { View, StyleSheet, ViewStyle, StyleProp } from 'react-native';
+import { SPACING, BORDER_RADIUS, SHADOWS, type XuveColors } from '../../constants/theme';
+import { useTheme } from '../../context/ThemeContext';
 
 interface CardProps {
   children: React.ReactNode;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
   variant?: 'default' | 'elevated' | 'outlined' | 'glass' | 'neon';
 }
 
@@ -13,6 +14,9 @@ export const Card: React.FC<CardProps> = ({
   style,
   variant = 'default',
 }) => {
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+
   const getVariantStyle = () => {
     switch (variant) {
       case 'elevated':
@@ -31,27 +35,29 @@ export const Card: React.FC<CardProps> = ({
   return <View style={[...getVariantStyle(), style]}>{children}</View>;
 };
 
-const styles = StyleSheet.create({
-  card: {
-    backgroundColor: COLORS.surface,
-    borderRadius: BORDER_RADIUS.xl,
-    padding: SPACING.md,
-  },
-  elevated: {
-    ...SHADOWS.md,
-  },
-  outlined: {
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  glass: {
-    backgroundColor: COLORS.glass,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-  },
-  neon: {
-    borderWidth: 1,
-    borderColor: COLORS.primary + '40',
-    ...SHADOWS.amber,
-  },
-});
+function makeStyles(colors: XuveColors) {
+  return StyleSheet.create({
+    card: {
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xl,
+      padding: SPACING.md,
+    },
+    elevated: {
+      ...SHADOWS.md,
+    },
+    outlined: {
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    glass: {
+      backgroundColor: colors.glass,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    neon: {
+      borderWidth: 1,
+      borderColor: colors.primary + '40',
+      ...SHADOWS.amber,
+    },
+  });
+}

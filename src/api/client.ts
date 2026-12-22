@@ -1,10 +1,12 @@
 export {
   default as apiClient,
   getToken,
+  getRefreshToken,
   setToken,
   setSessionTokens,
   removeToken,
   setUnauthorizedHandler,
+  setSubscriptionRequiredHandler,
   refreshSessionToken,
 } from '../lib/api';
 

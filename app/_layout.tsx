@@ -1,19 +1,10 @@
 import React, { useEffect } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { View, ActivityIndicator, StyleSheet } from 'react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { useAuthStore } from '../src/stores/authStore';
+import { queryClient } from '../src/lib/queryClient';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 2,
-      staleTime: 1000 * 60 * 5,
-    },
-  },
-});
 
 function useProtectedRoute() {
   const { isAuthenticated, isLoading } = useAuthStore();
@@ -23,10 +14,12 @@ function useProtectedRoute() {
   useEffect(() => {
     if (isLoading) return;
 
-    const inAuthGroup = segments[0] === '(auth)';
-    const inMainGroup = segments[0] === '(main)';
+    const rootSegment = segments[0];
+    const inAuthGroup = rootSegment === '(auth)';
+    const inProtectedGroup =
+      rootSegment === '(main)' || rootSegment === 'chat' || rootSegment === 'service';
 
-    if (!isAuthenticated && inMainGroup) {
+    if (!isAuthenticated && inProtectedGroup) {
       router.replace('/(auth)/login');
     } else if (isAuthenticated && inAuthGroup) {
       router.replace('/(main)/home');
@@ -35,7 +28,7 @@ function useProtectedRoute() {
 }
 
 function RootLayoutNav() {
-  const { checkAuth, isLoading } = useAuthStore();
+  const { checkAuth } = useAuthStore();
   const { colors, isDark } = useTheme();
 
   useEffect(() => {
@@ -57,6 +50,8 @@ function RootLayoutNav() {
         <Stack.Screen name="index" />
         <Stack.Screen name="(auth)" options={{ headerShown: false }} />
         <Stack.Screen name="(main)" options={{ headerShown: false }} />
+        <Stack.Screen name="chat/[serviceId]" options={{ headerShown: false }} />
+        <Stack.Screen name="service/[id]" options={{ headerShown: false }} />
       </Stack>
     </>
   );
@@ -71,11 +66,3 @@ export default function RootLayout() {
     </QueryClientProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-});

@@ -1,21 +1,26 @@
-import axios, { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
-import { Platform } from 'react-native';
+import { AxiosHeaders, create as createAxiosClient, type InternalAxiosRequestConfig } from 'axios';
+import { Alert, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 import { API_ROUTES } from './api-contract';
 
-const ACCESS_TOKEN_STORAGE_KEY = 'omni_access_token';
+const ACCESS_TOKEN_STORAGE_KEY = 'xuve_access_token';
+const REFRESH_TOKEN_STORAGE_KEY = 'xuve_refresh_token';
 const REQUEST_TIMEOUT_MS = 15000;
 const DEFAULT_BACKEND_URL = 'http://localhost:8001';
 
 type UnauthorizedHandler = () => void | Promise<void>;
+type SubscriptionRequiredHandler = (detail: string) => void | Promise<void>;
 type RetryableRequestConfig = InternalAxiosRequestConfig & {
   _retry?: boolean;
 };
 
 let inMemoryAccessToken: string | null = null;
+let inMemoryRefreshToken: string | null = null;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+let subscriptionRequiredHandler: SubscriptionRequiredHandler | null = null;
 let refreshInFlight: Promise<string | null> | null = null;
+let last402AlertAt = 0;
 
 function normalizeBaseUrl(rawValue: string): string {
   const trimmed = rawValue.trim().replace(/\/+$/, '');
@@ -30,25 +35,64 @@ function resolveApiBaseUrl(): string {
   return normalizeBaseUrl(DEFAULT_BACKEND_URL);
 }
 
-async function getStoredAccessToken(): Promise<string | null> {
-  if (Platform.OS === 'web') return null;
-  return SecureStore.getItemAsync(ACCESS_TOKEN_STORAGE_KEY);
+function readWebStorage(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
-async function persistSessionTokens(accessToken: string): Promise<void> {
-  if (Platform.OS === 'web') return;
-  await SecureStore.setItemAsync(ACCESS_TOKEN_STORAGE_KEY, accessToken);
+function writeWebStorage(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota/private mode errors
+  }
 }
 
-async function clearStoredSessionTokens(): Promise<void> {
-  if (Platform.OS === 'web') return;
-  await SecureStore.deleteItemAsync(ACCESS_TOKEN_STORAGE_KEY);
+function removeWebStorage(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+async function getStoredItem(key: string): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    return readWebStorage(key);
+  }
+  try {
+    return await SecureStore.getItemAsync(key);
+  } catch {
+    return null;
+  }
+}
+
+async function setStoredItem(key: string, value: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    writeWebStorage(key, value);
+    return;
+  }
+  await SecureStore.setItemAsync(key, value);
+}
+
+async function deleteStoredItem(key: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    removeWebStorage(key);
+    return;
+  }
+  await SecureStore.deleteItemAsync(key);
 }
 
 async function withAuthorization(
   config: InternalAxiosRequestConfig
 ): Promise<InternalAxiosRequestConfig> {
-  const accessToken = inMemoryAccessToken ?? (await getStoredAccessToken());
+  const accessToken = inMemoryAccessToken ?? (await getStoredItem(ACCESS_TOKEN_STORAGE_KEY));
   if (!accessToken) return config;
 
   inMemoryAccessToken = accessToken;
@@ -60,13 +104,13 @@ async function withAuthorization(
 
 const apiBaseUrl = resolveApiBaseUrl();
 
-const api = axios.create({
+const api = createAxiosClient({
   baseURL: apiBaseUrl,
   timeout: REQUEST_TIMEOUT_MS,
   withCredentials: true,
 });
 
-const refreshClient = axios.create({
+const refreshClient = createAxiosClient({
   baseURL: apiBaseUrl,
   timeout: REQUEST_TIMEOUT_MS,
   withCredentials: true,
@@ -77,14 +121,33 @@ async function attemptRefreshTokens(): Promise<string | null> {
 
   refreshInFlight = (async () => {
     try {
-      const response = await refreshClient.post(API_ROUTES.auth.refresh, {});
+      const refreshToken = await getRefreshToken();
+      if (!refreshToken && Platform.OS !== 'web') {
+        await removeToken();
+        return null;
+      }
+
+      const headers: Record<string, string> = {};
+      if (Platform.OS !== 'web' && refreshToken) {
+        // Send X-Refresh-Token header on native; on web, body + cookies avoid CORS preflight rejection
+        // because backend CORSMiddleware allow_headers omits X-Refresh-Token.
+        headers['X-Refresh-Token'] = refreshToken;
+      }
+
+      const body = refreshToken ? { refresh_token: refreshToken } : {};
+      const response = await refreshClient.post(API_ROUTES.auth.refresh, body, { headers });
       const nextAccessToken =
         typeof response.data?.token === 'string' ? response.data.token : null;
+      const nextRefreshToken =
+        typeof response.data?.refresh_token === 'string'
+          ? response.data.refresh_token
+          : refreshToken;
+
       if (!nextAccessToken) {
         await removeToken();
         return null;
       }
-      await setToken(nextAccessToken);
+      await setSessionTokens(nextAccessToken, nextRefreshToken);
       return nextAccessToken;
     } catch {
       await removeToken();
@@ -114,6 +177,25 @@ api.interceptors.response.use(
       reqUrl.includes(API_ROUTES.auth.forgotPassword) ||
       reqUrl.includes(API_ROUTES.auth.resetPassword);
 
+    if (status === 402) {
+      const rawDetail = error?.response?.data?.detail;
+      const detail =
+        typeof rawDetail === 'string' && rawDetail.trim()
+          ? rawDetail.trim()
+          : 'Suscripción de 24h vencida. Activa tu pase para continuar operando.';
+      if (subscriptionRequiredHandler) {
+        await subscriptionRequiredHandler(detail);
+      }
+      const now = Date.now();
+      if (now - last402AlertAt > 4000) {
+        last402AlertAt = now;
+        if (Platform.OS !== 'web') {
+          Alert.alert('Pase requerido', detail);
+        }
+      }
+      return Promise.reject(error);
+    }
+
     if (
       status === 401 &&
       originalRequest &&
@@ -131,7 +213,7 @@ api.interceptors.response.use(
       if (unauthorizedHandler) {
         await unauthorizedHandler();
       }
-    } else if (status === 401) {
+    } else if (status === 401 && !isPublicAuthEndpoint) {
       await removeToken();
       if (unauthorizedHandler) {
         await unauthorizedHandler();
@@ -141,9 +223,16 @@ api.interceptors.response.use(
   }
 );
 
-export async function setSessionTokens(accessToken: string): Promise<void> {
+export async function setSessionTokens(
+  accessToken: string,
+  refreshToken?: string | null
+): Promise<void> {
   inMemoryAccessToken = accessToken;
-  await persistSessionTokens(accessToken);
+  await setStoredItem(ACCESS_TOKEN_STORAGE_KEY, accessToken);
+  if (typeof refreshToken === 'string' && refreshToken.trim().length > 0) {
+    inMemoryRefreshToken = refreshToken;
+    await setStoredItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
+  }
 }
 
 export async function setToken(token: string): Promise<void> {
@@ -152,14 +241,25 @@ export async function setToken(token: string): Promise<void> {
 
 export async function getToken(): Promise<string | null> {
   if (inMemoryAccessToken) return inMemoryAccessToken;
-  const token = await getStoredAccessToken();
+  const token = await getStoredItem(ACCESS_TOKEN_STORAGE_KEY);
   inMemoryAccessToken = token;
   return token;
 }
 
+export async function getRefreshToken(): Promise<string | null> {
+  if (inMemoryRefreshToken) return inMemoryRefreshToken;
+  const refresh = await getStoredItem(REFRESH_TOKEN_STORAGE_KEY);
+  inMemoryRefreshToken = refresh;
+  return refresh;
+}
+
 export async function removeToken(): Promise<void> {
   inMemoryAccessToken = null;
-  await clearStoredSessionTokens();
+  inMemoryRefreshToken = null;
+  await Promise.all([
+    deleteStoredItem(ACCESS_TOKEN_STORAGE_KEY),
+    deleteStoredItem(REFRESH_TOKEN_STORAGE_KEY),
+  ]);
 }
 
 export async function refreshSessionToken(): Promise<string | null> {
@@ -168,6 +268,10 @@ export async function refreshSessionToken(): Promise<string | null> {
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler): void {
   unauthorizedHandler = handler;
+}
+
+export function setSubscriptionRequiredHandler(handler: SubscriptionRequiredHandler): void {
+  subscriptionRequiredHandler = handler;
 }
 
 export default api;

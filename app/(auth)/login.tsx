@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import {
   GoogleSignin,
   isCancelledResponse,
@@ -21,6 +22,8 @@ const GOOGLE_WEB_CLIENT_ID =
   process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
   '722270037090-7l772mg7ppqa9g7u1291onfn3s9n277d.apps.googleusercontent.com';
 
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+
 export default function LoginScreen() {
   const router = useRouter();
   const { login, loginWithGoogle } = useAuthStore();
@@ -33,41 +36,43 @@ export default function LoginScreen() {
     if (Platform.OS !== 'web') {
       GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID });
     }
-    Animated.loop(
+    const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(blinkAnim, { toValue: 0.35, duration: 1600, useNativeDriver: true }),
-        Animated.timing(blinkAnim, { toValue: 1,    duration: 1600, useNativeDriver: true }),
+        Animated.timing(blinkAnim, { toValue: 0.35, duration: 1600, useNativeDriver: USE_NATIVE_DRIVER }),
+        Animated.timing(blinkAnim, { toValue: 1, duration: 1600, useNativeDriver: USE_NATIVE_DRIVER }),
       ])
-    ).start();
+    );
+    loop.start();
+    return () => loop.stop();
   }, [blinkAnim]);
 
-  const [email, setEmail]                 = useState('');
-  const [password, setPassword]           = useState('');
-  const [loading, setLoading]             = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [errors, setErrors]               = useState<{ email?: string; password?: string }>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
 
   const validate = () => {
     const newErrors: { email?: string; password?: string } = {};
     if (!email.trim()) newErrors.email = 'El correo es requerido';
-    else if (!/\S+@\S+\.\S+/.test(email)) newErrors.email = 'Correo inválido';
-    if (!password) newErrors.password = 'La contraseña es requerida';
-    else if (password.length < 6) newErrors.password = 'Mínimo 6 caracteres';
+    else if (!/\S+@\S+\.\S+/.test(email.trim())) newErrors.email = 'Correo inválido';
+    if (!password || password.length < 1) newErrors.password = 'La contraseña es requerida';
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
   const handleLogin = async () => {
+    setFormError(null);
     if (!validate()) return;
     setLoading(true);
     try {
       await login(email.trim().toLowerCase(), password);
       router.replace('/(main)/home');
-    } catch (error: any) {
-      const msg = error.message || 'No se pudo iniciar sesión';
-      if (Platform.OS === 'web') {
-        window.alert(msg);
-      } else {
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'No se pudo iniciar sesión';
+      setFormError(msg);
+      if (Platform.OS !== 'web') {
         Alert.alert('Error', msg);
       }
     } finally {
@@ -76,10 +81,8 @@ export default function LoginScreen() {
   };
 
   const handleGoogleLogin = async () => {
-    if (Platform.OS === 'web') {
-      window.alert('El inicio de sesión con Google nativo está disponible en la app móvil (Android/iOS).');
-      return;
-    }
+    if (Platform.OS === 'web') return;
+    setFormError(null);
     setGoogleLoading(true);
     try {
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
@@ -89,21 +92,34 @@ export default function LoginScreen() {
         await loginWithGoogle(response.data.idToken);
         router.replace('/(main)/home');
       } else {
-        Alert.alert('Google Sign-In', 'No se pudo obtener el token de Google.');
+        const msg = 'No se pudo obtener el token de Google. Verifica tu cuenta e inténtalo de nuevo.';
+        setFormError(msg);
+        Alert.alert('Google Sign-In', msg);
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (isErrorWithCode(error)) {
-        if (error.code === statusCodes.SIGN_IN_CANCELLED || error.code === statusCodes.IN_PROGRESS) return;
+        if (error.code === statusCodes.SIGN_IN_CANCELLED || error.code === statusCodes.IN_PROGRESS) {
+          return;
+        }
         if (error.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
-          Alert.alert('Google Sign-In', 'Google Play Services no está disponible.');
+          const msg = 'Google Play Services no está disponible en este dispositivo.';
+          setFormError(msg);
+          Alert.alert('Google Sign-In', msg);
           return;
         }
       }
-      Alert.alert('No se pudo iniciar sesión', error?.message || 'Error al autenticar con Google');
+      const msg =
+        error instanceof Error && error.message
+          ? error.message
+          : 'No se pudo autenticar con Google. Inténtalo nuevamente.';
+      setFormError(msg);
+      Alert.alert('No se pudo iniciar sesión', msg);
     } finally {
       setGoogleLoading(false);
     }
   };
+
+  const isWeb = Platform.OS === 'web';
 
   return (
     <SafeAreaView style={styles.container}>
@@ -122,22 +138,64 @@ export default function LoginScreen() {
 
           <View style={styles.formContainer}>
             <TouchableOpacity
-              style={styles.googleButton}
+              style={[styles.googleButton, isWeb && styles.googleButtonDisabled]}
               onPress={handleGoogleLogin}
-              disabled={googleLoading || loading}
+              disabled={isWeb || googleLoading || loading}
+              accessibilityState={{ disabled: isWeb || googleLoading || loading }}
             >
-              <Text style={styles.googleG}>G</Text>
-              <Text style={styles.googleBtnText}>
-                {googleLoading ? 'Conectando con Google...' : 'Continuar con Google'}
+              <Text style={[styles.googleG, isWeb && { opacity: 0.6 }]}>G</Text>
+              <Text style={[styles.googleBtnText, isWeb && styles.googleBtnTextDisabled]}>
+                {googleLoading
+                  ? 'Conectando con Google...'
+                  : isWeb
+                    ? 'Google disponible solo en app móvil'
+                    : 'Continuar con Google'}
               </Text>
             </TouchableOpacity>
+            {isWeb && (
+              <Text style={styles.googleWebHint}>
+                El acceso con Google nativo está habilitado en Android e iOS. En web usa tu correo y contraseña.
+              </Text>
+            )}
+
             <View style={styles.dividerRow}>
               <View style={styles.dividerLine} />
               <Text style={styles.dividerText}>o con email</Text>
               <View style={styles.dividerLine} />
             </View>
-            <Input label="Email" placeholder="tu@email.com" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" icon="mail-outline" error={errors.email} />
-            <Input label="Contraseña" placeholder="••••••••" value={password} onChangeText={setPassword} secureTextEntry icon="lock-closed-outline" error={errors.password} />
+
+            {formError && (
+              <View style={styles.errorBanner}>
+                <Ionicons name="alert-circle" size={18} color={colors.error} />
+                <Text style={styles.errorBannerText}>{formError}</Text>
+              </View>
+            )}
+
+            <Input
+              label="Email"
+              placeholder="tu@email.com"
+              value={email}
+              onChangeText={(t) => {
+                setEmail(t);
+                if (formError) setFormError(null);
+              }}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              icon="mail-outline"
+              error={errors.email}
+            />
+            <Input
+              label="Contraseña"
+              placeholder="••••••••"
+              value={password}
+              onChangeText={(t) => {
+                setPassword(t);
+                if (formError) setFormError(null);
+              }}
+              secureTextEntry
+              icon="lock-closed-outline"
+              error={errors.password}
+            />
             <Button title="ENTRAR" onPress={handleLogin} loading={loading} style={styles.loginButton} />
             <TouchableOpacity onPress={() => router.push('/(auth)/forgot-password')} style={styles.forgotButton}>
               <Text style={styles.forgotText}>¿Olvidaste tu contraseña?</Text>
@@ -158,28 +216,33 @@ export default function LoginScreen() {
 
 function makeStyles(colors: XuveColors) {
   return StyleSheet.create({
-    container:      { flex: 1, backgroundColor: colors.background },
-    keyboardView:   { flex: 1 },
-    scrollContent:  { flexGrow: 1, padding: SPACING.lg, justifyContent: 'center' },
-    header:         { alignItems: 'center', marginBottom: SPACING.xl },
-    logoWrapper:    { position: 'relative', marginBottom: SPACING.lg },
-    logoGlow:       { position: 'absolute', top: -8, left: -8, right: -8, bottom: -8, borderRadius: 56, backgroundColor: colors.primary, opacity: 0.12 },
-    logoBorder:     { width: 96, height: 96, borderRadius: 48, overflow: 'hidden', borderWidth: 2, borderColor: colors.primary + '40' },
-    logoImage:      { width: '100%', height: '100%' },
-    title:          { fontSize: FONT_SIZE.xxl, fontWeight: 'bold', color: colors.text, letterSpacing: 2 },
-    subtitle:       { fontSize: FONT_SIZE.md, color: colors.textSecondary, marginTop: SPACING.xs },
-    formContainer:  { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, borderWidth: 1, borderColor: colors.primary + '20', marginBottom: SPACING.xl },
-    loginButton:    { marginTop: SPACING.sm },
-    googleButton:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, backgroundColor: '#fff', borderRadius: BORDER_RADIUS.lg, paddingVertical: 12, borderWidth: 1, borderColor: colors.border },
-    googleG:        { fontSize: 18, fontWeight: '800', color: '#4285F4' },
-    googleBtnText:  { fontSize: FONT_SIZE.md, fontWeight: '600', color: '#1f2937' },
-    dividerRow:     { flexDirection: 'row', alignItems: 'center', marginVertical: SPACING.md, gap: SPACING.sm },
-    dividerLine:    { flex: 1, height: 1, backgroundColor: colors.border },
-    dividerText:    { fontSize: FONT_SIZE.xs, color: colors.textSecondary },
-    forgotButton:   { alignSelf: 'center', marginTop: SPACING.md },
-    forgotText:     { fontSize: FONT_SIZE.sm, color: colors.primary, fontWeight: '500' },
-    footer:         { flexDirection: 'row', justifyContent: 'center', gap: SPACING.xs },
-    footerText:     { fontSize: FONT_SIZE.md, color: colors.textSecondary },
-    linkText:       { fontSize: FONT_SIZE.md, color: colors.primary, fontWeight: '600' },
+    container: { flex: 1, backgroundColor: colors.background },
+    keyboardView: { flex: 1 },
+    scrollContent: { flexGrow: 1, padding: SPACING.lg, justifyContent: 'center' },
+    header: { alignItems: 'center', marginBottom: SPACING.xl },
+    logoWrapper: { position: 'relative', marginBottom: SPACING.lg },
+    logoGlow: { position: 'absolute', top: -8, left: -8, right: -8, bottom: -8, borderRadius: 56, backgroundColor: colors.primary, opacity: 0.12 },
+    logoBorder: { width: 96, height: 96, borderRadius: 48, overflow: 'hidden', borderWidth: 2, borderColor: colors.primary + '40' },
+    logoImage: { width: '100%', height: '100%' },
+    title: { fontSize: FONT_SIZE.xxl, fontWeight: 'bold', color: colors.text, letterSpacing: 2 },
+    subtitle: { fontSize: FONT_SIZE.md, color: colors.textSecondary, marginTop: SPACING.xs, textAlign: 'center' },
+    formContainer: { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, borderWidth: 1, borderColor: colors.primary + '20', marginBottom: SPACING.xl },
+    loginButton: { marginTop: SPACING.sm },
+    googleButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, backgroundColor: '#fff', borderRadius: BORDER_RADIUS.lg, paddingVertical: 12, borderWidth: 1, borderColor: colors.border },
+    googleButtonDisabled: { opacity: 0.6, backgroundColor: colors.surfaceHighlight },
+    googleG: { fontSize: 18, fontWeight: '800', color: '#4285F4' },
+    googleBtnText: { fontSize: FONT_SIZE.md, fontWeight: '600', color: '#1f2937' },
+    googleBtnTextDisabled: { color: colors.textSecondary },
+    googleWebHint: { fontSize: FONT_SIZE.xs, color: colors.textLight, textAlign: 'center', marginTop: SPACING.xs },
+    dividerRow: { flexDirection: 'row', alignItems: 'center', marginVertical: SPACING.md, gap: SPACING.sm },
+    dividerLine: { flex: 1, height: 1, backgroundColor: colors.border },
+    dividerText: { fontSize: FONT_SIZE.xs, color: colors.textSecondary },
+    errorBanner: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, backgroundColor: colors.error + '15', borderWidth: 1, borderColor: colors.error + '40', borderRadius: BORDER_RADIUS.lg, padding: SPACING.sm + 2, marginBottom: SPACING.md },
+    errorBannerText: { flex: 1, fontSize: FONT_SIZE.sm, color: colors.error, fontWeight: '500' },
+    forgotButton: { alignSelf: 'center', marginTop: SPACING.md },
+    forgotText: { fontSize: FONT_SIZE.sm, color: colors.primary, fontWeight: '500' },
+    footer: { flexDirection: 'row', justifyContent: 'center', gap: SPACING.xs },
+    footerText: { fontSize: FONT_SIZE.md, color: colors.textSecondary },
+    linkText: { fontSize: FONT_SIZE.md, color: colors.primary, fontWeight: '600' },
   });
 }

@@ -1,34 +1,65 @@
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 import api, {
   setSessionTokens,
   removeToken,
   getToken,
+  getRefreshToken,
   refreshSessionToken,
   setUnauthorizedHandler,
+  setSubscriptionRequiredHandler,
 } from '../lib/api';
 import { API_ROUTES } from '../lib/api-contract';
-import type { User } from '../entities/user';
+import { queryClient } from '../lib/queryClient';
+import type { SelfServiceRole, User, UserRole } from '../entities/user';
 import { getSafeErrorMessage } from '../utils/security';
+import { useSubscriptionStore } from './subscriptionStore';
+
+export interface RegisterInput {
+  email: string;
+  password: string;
+  name: string;
+  phone?: string;
+  role?: SelfServiceRole;
+  sub_role?: string;
+}
+
+export interface RegisterResult {
+  message: string;
+  autoLoggedIn: boolean;
+}
 
 interface AuthState {
   user: User | null;
+  roles: UserRole[];
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  
+
   // Actions
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: (idToken: string) => Promise<void>;
-  register: (data: { email: string; password: string; name: string; phone: string }) => Promise<{ message: string }>;
+  register: (data: RegisterInput) => Promise<RegisterResult>;
+  switchRole: (role: SelfServiceRole | UserRole, subRole?: string) => Promise<User>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
   updateUser: (user: User) => void;
   refreshUser: () => Promise<void>;
   forgotPassword: (email: string) => Promise<void>;
+  resetPassword: (token: string, newPassword: string) => Promise<{ message: string }>;
+}
+
+function extractRoles(user: User | null | undefined): UserRole[] {
+  if (!user) return [];
+  if (Array.isArray(user.roles) && user.roles.length > 0) {
+    return user.roles;
+  }
+  return user.role ? [user.role] : [];
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
+  roles: [],
   token: null,
   isLoading: true,
   isAuthenticated: false,
@@ -36,14 +67,21 @@ export const useAuthStore = create<AuthState>((set) => ({
   login: async (email: string, password: string) => {
     try {
       const response = await api.post(API_ROUTES.auth.login, { email, password });
-      const { user, token } = response.data;
-      await setSessionTokens(token);
-      set({ user, token, isAuthenticated: true, isLoading: false });
+      const { user, token, refresh_token } = response.data;
+      await setSessionTokens(token, refresh_token);
+      useSubscriptionStore.getState().setExpiredAlert(null);
+      set({
+        user,
+        roles: extractRoles(user),
+        token,
+        isAuthenticated: true,
+        isLoading: false,
+      });
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión', {
           401: 'Email o contraseña incorrectos',
-          403: 'Cuenta pendiente de verificación. Revisa tu correo.',
+          403: 'Cuenta pendiente de verificación o suspendida.',
           422: 'Revisa el correo y la contraseña e inténtalo de nuevo.',
         })
       );
@@ -53,39 +91,103 @@ export const useAuthStore = create<AuthState>((set) => ({
   loginWithGoogle: async (idToken: string) => {
     try {
       const response = await api.post(API_ROUTES.auth.googleSession, { session_id: idToken });
-      const { user, token } = response.data;
-      await setSessionTokens(token);
-      set({ user, token, isAuthenticated: true, isLoading: false });
+      const { user, token, refresh_token } = response.data;
+      await setSessionTokens(token, refresh_token);
+      useSubscriptionStore.getState().setExpiredAlert(null);
+      set({
+        user,
+        roles: extractRoles(user),
+        token,
+        isAuthenticated: true,
+        isLoading: false,
+      });
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión con Google', {
           401: 'Token de Google inválido o expirado',
-          403: 'Cuenta pendiente de verificación.',
+          403: 'Cuenta pendiente de verificación o suspendida.',
         })
       );
     }
   },
 
-  register: async (data) => {
+  register: async (data: RegisterInput) => {
     try {
-      const payload = {
+      const payload: Record<string, string> = {
         email: data.email,
         password: data.password,
         name: data.name,
-        phone: data.phone,
       };
-      const response = await api.post(API_ROUTES.auth.register, payload);
-      const maybeUser = response.data?.user;
-      const maybeToken = response.data?.token;
-      if (maybeUser && maybeToken) {
-        await setSessionTokens(maybeToken);
-        set({ user: maybeUser, token: maybeToken, isAuthenticated: true, isLoading: false });
+      if (data.phone && data.phone.trim()) {
+        payload.phone = data.phone.trim();
       }
-      return {
-        message:
-          response.data?.message ||
-          'Si los datos son correctos, recibirás un correo de confirmación.',
-      };
+      if (data.role) {
+        payload.role = data.role;
+      }
+      if (data.sub_role) {
+        payload.sub_role = data.sub_role;
+      }
+
+      const response = await api.post(API_ROUTES.auth.register, payload);
+      const maybeUser = response.data?.user as User | undefined;
+      const maybeToken = response.data?.token as string | undefined;
+      const maybeRefresh = response.data?.refresh_token as string | undefined;
+
+      if (maybeUser && maybeToken) {
+        await setSessionTokens(maybeToken, maybeRefresh);
+        set({
+          user: maybeUser,
+          roles: extractRoles(maybeUser),
+          token: maybeToken,
+          isAuthenticated: true,
+          isLoading: false,
+        });
+        return {
+          message: response.data?.message || 'Cuenta creada correctamente.',
+          autoLoggedIn: true,
+        };
+      }
+
+      const registerMsg =
+        response.data?.message ||
+        'Si los datos son correctos, recibirás un correo de confirmación.';
+
+      // Backend returns 202 without token; automatically log in with same credentials
+      try {
+        const loginRes = await api.post(API_ROUTES.auth.login, {
+          email: data.email,
+          password: data.password,
+        });
+        const { user, token, refresh_token } = loginRes.data;
+        await setSessionTokens(token, refresh_token);
+        useSubscriptionStore.getState().setExpiredAlert(null);
+        set({
+          user,
+          roles: extractRoles(user),
+          token,
+          isAuthenticated: true,
+          isLoading: false,
+        });
+        return {
+          message: 'Cuenta creada e iniciada correctamente.',
+          autoLoggedIn: true,
+        };
+      } catch (loginErr: unknown) {
+        const loginStatus = (loginErr as { response?: { status?: number } })?.response?.status;
+        if (loginStatus === 403) {
+          return {
+            message: getSafeErrorMessage(
+              loginErr,
+              'Cuenta pendiente de verificación. Revisa tu correo.'
+            ),
+            autoLoggedIn: false,
+          };
+        }
+        return {
+          message: registerMsg,
+          autoLoggedIn: false,
+        };
+      }
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al registrarse', {
@@ -96,14 +198,56 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
+  switchRole: async (role: SelfServiceRole | UserRole, subRole?: string) => {
+    try {
+      const payload: Record<string, string> = { role };
+      if (subRole) {
+        payload.sub_role = subRole;
+      }
+      const response = await api.post(API_ROUTES.auth.switchRole, payload);
+      const { user, token, refresh_token } = response.data;
+      await setSessionTokens(token, refresh_token);
+      queryClient.clear();
+      useSubscriptionStore.getState().notifyChanged();
+      set({
+        user,
+        roles: extractRoles(user),
+        token,
+        isAuthenticated: true,
+        isLoading: false,
+      });
+      return user as User;
+    } catch (error: unknown) {
+      throw new Error(
+        getSafeErrorMessage(error, 'No se pudo cambiar de rol', {
+          400: 'No puedes activar este rol en este momento.',
+          403: 'Tu cuenta no tiene permisos para este rol.',
+        })
+      );
+    }
+  },
+
   logout: async () => {
     try {
-      await api.post(API_ROUTES.auth.logout);
+      const refreshToken = await getRefreshToken();
+      const headers =
+        Platform.OS !== 'web' && refreshToken
+          ? { 'X-Refresh-Token': refreshToken }
+          : undefined;
+      await api.post(API_ROUTES.auth.logout, {}, { headers });
     } catch {
-      // Ignore errors
+      // Ignore network/revocation errors during logout
     }
     await removeToken();
-    set({ user: null, token: null, isAuthenticated: false, isLoading: false });
+    queryClient.clear();
+    useSubscriptionStore.getState().setExpiredAlert(null);
+    set({
+      user: null,
+      roles: [],
+      token: null,
+      isAuthenticated: false,
+      isLoading: false,
+    });
   },
 
   checkAuth: async () => {
@@ -111,28 +255,45 @@ export const useAuthStore = create<AuthState>((set) => ({
     try {
       let token = await getToken();
       if (!token) {
-        token = await refreshSessionToken();
+        const storedRefresh = await getRefreshToken();
+        if (storedRefresh) {
+          token = await refreshSessionToken();
+        }
       }
       if (!token) {
-        set({ user: null, token: null, isLoading: false, isAuthenticated: false });
+        set({
+          user: null,
+          roles: [],
+          token: null,
+          isLoading: false,
+          isAuthenticated: false,
+        });
         return;
       }
 
-      const response = await api.get(API_ROUTES.auth.me);
+      const response = await api.get<User>(API_ROUTES.auth.me);
+      const latestToken = (await getToken()) || token;
       set({
         user: response.data,
-        token,
+        roles: extractRoles(response.data),
+        token: latestToken,
         isAuthenticated: true,
-        isLoading: false
+        isLoading: false,
       });
     } catch {
       await removeToken();
-      set({ user: null, token: null, isAuthenticated: false, isLoading: false });
+      set({
+        user: null,
+        roles: [],
+        token: null,
+        isAuthenticated: false,
+        isLoading: false,
+      });
     }
   },
 
   updateUser: (user: User) => {
-    set({ user });
+    set({ user, roles: extractRoles(user) });
   },
 
   forgotPassword: async (email: string) => {
@@ -143,10 +304,29 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
+  resetPassword: async (token: string, newPassword: string) => {
+    try {
+      const response = await api.post(API_ROUTES.auth.resetPassword, {
+        token,
+        new_password: newPassword,
+      });
+      return {
+        message: response.data?.message || 'Contraseña actualizada correctamente',
+      };
+    } catch (error: unknown) {
+      throw new Error(
+        getSafeErrorMessage(error, 'No se pudo restablecer la contraseña', {
+          400: 'El enlace o token de recuperación es inválido o expiró.',
+          422: 'La contraseña no cumple con los requisitos de seguridad.',
+        })
+      );
+    }
+  },
+
   refreshUser: async () => {
     try {
-      const response = await api.get(API_ROUTES.auth.me);
-      set({ user: response.data });
+      const response = await api.get<User>(API_ROUTES.auth.me);
+      set({ user: response.data, roles: extractRoles(response.data) });
     } catch {
       // noop: refresh silencioso
     }
@@ -154,10 +334,17 @@ export const useAuthStore = create<AuthState>((set) => ({
 }));
 
 setUnauthorizedHandler(async () => {
+  queryClient.clear();
+  useSubscriptionStore.getState().setExpiredAlert(null);
   useAuthStore.setState({
     user: null,
+    roles: [],
     token: null,
     isAuthenticated: false,
     isLoading: false,
   });
+});
+
+setSubscriptionRequiredHandler((detail: string) => {
+  useSubscriptionStore.getState().setExpiredAlert(detail);
 });

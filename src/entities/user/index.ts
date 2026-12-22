@@ -1,16 +1,19 @@
-// entities/user/index.ts — Barrel export
-// Los consumidores importan desde 'entities/user', nunca desde sub-paths.
-
 export type {
   User,
   UserRole,
+  SelfServiceRole,
   UserStatus,
   KycStatus,
+  PagoMovilInfo,
+  DriverVehicleInfo,
   WalletSummary,
 } from './types';
 
 export {
   ROLE_LABELS,
+  SELF_SERVICE_ROLES,
+  CONDUCTOR_SUB_ROLES,
+  REPARTIDOR_SUB_ROLES,
   SUBSCRIPTION_ROLES,
   requiresSubscription,
   computeWalletSummary,
