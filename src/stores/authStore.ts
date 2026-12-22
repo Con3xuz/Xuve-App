@@ -27,6 +27,7 @@ export interface RegisterInput {
 export interface RegisterResult {
   message: string;
   autoLoggedIn: boolean;
+  requiresEmailVerification?: boolean;
 }
 
 interface AuthState {
@@ -40,6 +41,8 @@ interface AuthState {
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: (idToken: string) => Promise<void>;
   register: (data: RegisterInput) => Promise<RegisterResult>;
+  verifyEmail: (email: string, code: string) => Promise<{ message: string; verified: boolean }>;
+  resendVerification: (email: string) => Promise<{ message: string }>;
   switchRole: (role: SelfServiceRole | UserRole, subRole?: string) => Promise<User>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
@@ -178,14 +181,16 @@ export const useAuthStore = create<AuthState>((set) => ({
           return {
             message: getSafeErrorMessage(
               loginErr,
-              'Cuenta pendiente de verificación. Revisa tu correo.'
+              'Te enviamos un código de 6 dígitos a tu correo para activar tu cuenta.'
             ),
             autoLoggedIn: false,
+            requiresEmailVerification: true,
           };
         }
         return {
           message: registerMsg,
           autoLoggedIn: false,
+          requiresEmailVerification: true,
         };
       }
     } catch (error: unknown) {
@@ -194,6 +199,43 @@ export const useAuthStore = create<AuthState>((set) => ({
           409: 'No se pudo completar el registro con esos datos.',
           422: 'Revisa los datos del formulario e inténtalo de nuevo.',
         })
+      );
+    }
+  },
+
+  verifyEmail: async (email: string, code: string) => {
+    try {
+      const response = await api.post(API_ROUTES.auth.verifyEmail, {
+        email: email.trim().toLowerCase(),
+        code: code.trim(),
+      });
+      return {
+        verified: Boolean(response.data?.verified ?? true),
+        message: response.data?.message || 'Correo verificado correctamente.',
+      };
+    } catch (error: unknown) {
+      throw new Error(
+        getSafeErrorMessage(error, 'Código de verificación inválido o expirado', {
+          400: 'El código es incorrecto o ya expiró. Solicita uno nuevo.',
+          422: 'Ingresa un código válido de 6 dígitos.',
+        })
+      );
+    }
+  },
+
+  resendVerification: async (email: string) => {
+    try {
+      const response = await api.post(API_ROUTES.auth.resendVerification, {
+        email: email.trim().toLowerCase(),
+      });
+      return {
+        message:
+          response.data?.message ||
+          'Te enviamos un nuevo código de verificación a tu correo.',
+      };
+    } catch (error: unknown) {
+      throw new Error(
+        getSafeErrorMessage(error, 'No se pudo reenviar el código de verificación')
       );
     }
   },

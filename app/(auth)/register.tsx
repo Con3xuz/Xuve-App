@@ -18,15 +18,12 @@ import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../../src/co
 import { useTheme } from '../../src/context/ThemeContext';
 import {
   CONDUCTOR_SUB_ROLES,
-  REPARTIDOR_SUB_ROLES,
   type SelfServiceRole,
 } from '../../src/entities/user';
 
 const ROLES: { id: SelfServiceRole; label: string; icon: string; desc: string }[] = [
-  { id: 'cliente', label: 'Cliente', icon: 'person', desc: 'Solicita servicios y compras' },
+  { id: 'cliente', label: 'Cliente', icon: 'person', desc: 'Solicita viajes y servicios' },
   { id: 'conductor', label: 'Conductor', icon: 'car', desc: 'Conduce y genera ingresos' },
-  { id: 'repartidor', label: 'Repartidor', icon: 'bicycle', desc: 'Entrega pedidos del Market' },
-  { id: 'comercio', label: 'Comercio', icon: 'storefront', desc: 'Vende tus productos' },
 ];
 
 export default function RegisterScreen() {
@@ -49,7 +46,6 @@ export default function RegisterScreen() {
 
   const subRoleOptions = useMemo(() => {
     if (selectedRole === 'conductor') return CONDUCTOR_SUB_ROLES;
-    if (selectedRole === 'repartidor') return REPARTIDOR_SUB_ROLES;
     return null;
   }, [selectedRole]);
 
@@ -57,8 +53,6 @@ export default function RegisterScreen() {
     setSelectedRole(role);
     if (role === 'conductor') {
       setSubRole('carro_particular');
-    } else if (role === 'repartidor') {
-      setSubRole('moto_delivery');
     } else {
       setSubRole('');
     }
@@ -80,8 +74,8 @@ export default function RegisterScreen() {
     }
     if (!password) {
       newErrors.password = 'La contraseña es requerida';
-    } else if (password.length < 10) {
-      newErrors.password = 'Mínimo 10 caracteres';
+    } else if (password.length < 8) {
+      newErrors.password = 'Mínimo 8 caracteres';
     } else if (
       !/[A-Z]/.test(password) ||
       !/\d/.test(password) ||
@@ -102,12 +96,11 @@ export default function RegisterScreen() {
     setLoading(true);
     try {
       const effectiveSubRole =
-        selectedRole === 'conductor' || selectedRole === 'repartidor'
-          ? subRole || undefined
-          : undefined;
+        selectedRole === 'conductor' ? subRole || undefined : undefined;
+      const cleanEmail = email.trim().toLowerCase();
       const result = await register({
         name: name.trim(),
-        email: email.trim().toLowerCase(),
+        email: cleanEmail,
         phone: phone.trim() || undefined,
         password,
         role: selectedRole,
@@ -119,22 +112,10 @@ export default function RegisterScreen() {
         return;
       }
 
-      if (Platform.OS === 'web') {
-        setFormError(result.message);
-        router.replace('/(auth)/login');
-      } else {
-        Alert.alert(
-          'Registro recibido',
-          result.message,
-          [
-            {
-              text: 'Ir a iniciar sesión',
-              onPress: () => router.replace('/(auth)/login'),
-            },
-          ],
-          { cancelable: false }
-        );
-      }
+      router.replace({
+        pathname: '/(auth)/verify-email',
+        params: { email: cleanEmail },
+      });
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'No se pudo registrar';
       setFormError(msg);
@@ -268,7 +249,7 @@ export default function RegisterScreen() {
         />
         <Input
           label="Contraseña"
-          placeholder="Mín. 10 caracteres (ej. Xuve2026!)"
+          placeholder="Mín. 8 caracteres (ej. Xuve2026!)"
           value={password}
           onChangeText={setPassword}
           secureTextEntry

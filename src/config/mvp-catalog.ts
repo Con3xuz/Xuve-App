@@ -62,35 +62,18 @@ const CONDUCTOR_TABS: readonly RoleTabConfig[] = [
   { name: 'profile', title: 'Perfil', icon: 'person' },
 ];
 
-const REPARTIDOR_TABS: readonly RoleTabConfig[] = [
-  { name: 'home', title: 'Inicio', icon: 'home' },
-  { name: 'deliveries', title: 'Entregas', icon: 'bicycle' },
-  { name: 'wallet', title: 'Billetera', icon: 'wallet' },
-  { name: 'profile', title: 'Perfil', icon: 'person' },
-];
-
-const COMERCIO_TABS: readonly RoleTabConfig[] = [
-  { name: 'home', title: 'Inicio', icon: 'home' },
-  { name: 'store-orders', title: 'Pedidos', icon: 'receipt' },
-  { name: 'product-manager', title: 'Productos', icon: 'cube' },
-  { name: 'wallet', title: 'Billetera', icon: 'wallet' },
-  { name: 'profile', title: 'Perfil', icon: 'person' },
-];
-
 export function getTabsForRole(role?: UserRole | string | null): readonly RoleTabConfig[] {
   switch (role) {
     case 'conductor':
       return CONDUCTOR_TABS;
-    case 'repartidor':
-      return REPARTIDOR_TABS;
-    case 'comercio':
-      return COMERCIO_TABS;
     default:
       return CLIENTE_TABS;
   }
 }
 
 export const ROADMAP_HOME_ROLES: ReadonlySet<UserRole> = new Set([
+  'repartidor',
+  'comercio',
   'medico',
   'rent_owner',
 ]);

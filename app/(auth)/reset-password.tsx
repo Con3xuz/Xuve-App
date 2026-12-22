@@ -40,8 +40,8 @@ export default function ResetPasswordScreen() {
     }
     if (!newPassword) {
       next.newPassword = 'La nueva contraseña es requerida';
-    } else if (newPassword.length < 10) {
-      next.newPassword = 'Mínimo 10 caracteres';
+    } else if (newPassword.length < 8) {
+      next.newPassword = 'Mínimo 8 caracteres';
     } else if (
       !/[A-Z]/.test(newPassword) ||
       !/\d/.test(newPassword) ||
@@ -133,7 +133,7 @@ export default function ResetPasswordScreen() {
               />
               <Input
                 label="Nueva contraseña"
-                placeholder="Mín. 10 caracteres (ej. Xuve2026!)"
+                placeholder="Mín. 8 caracteres (ej. Xuve2026!)"
                 value={newPassword}
                 onChangeText={setNewPassword}
                 secureTextEntry

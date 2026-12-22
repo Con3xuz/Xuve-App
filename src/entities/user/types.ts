@@ -1,10 +1,12 @@
 // entities/user/types.ts
 // Fuente de verdad para todos los tipos relacionados al usuario en la app.
 
-export type SelfServiceRole = 'cliente' | 'conductor' | 'repartidor' | 'comercio';
+export type SelfServiceRole = 'cliente' | 'conductor';
 
 export type UserRole =
   | SelfServiceRole
+  | 'repartidor'
+  | 'comercio'
   | 'rent_owner'
   | 'carga_pesada'
   | 'line_admin'
@@ -68,8 +70,6 @@ export interface WalletSummary {
 export const SELF_SERVICE_ROLES: readonly SelfServiceRole[] = [
   'cliente',
   'conductor',
-  'repartidor',
-  'comercio',
 ] as const;
 
 export const CONDUCTOR_SUB_ROLES = [

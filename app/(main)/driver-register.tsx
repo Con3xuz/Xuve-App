@@ -39,19 +39,6 @@ export default function DriverRegisterScreen() {
           <Ionicons name="shield-checkmark" size={18} color={COLORS.textOnPrimary} />
           <Text style={styles.primaryBtnText}>INICIAR KYC CONDUCTOR</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.secondaryBtn}
-          onPress={() =>
-            router.push({
-              pathname: '/(main)/kyc',
-              params: { requestedRole: 'repartidor' },
-            })
-          }
-        >
-          <Ionicons name="bicycle" size={18} color={COLORS.primary} />
-          <Text style={styles.secondaryBtnText}>INICIAR KYC REPARTIDOR</Text>
-        </TouchableOpacity>
       </View>
     </SafeAreaView>
   );
@@ -125,24 +112,5 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.sm,
     fontWeight: '700',
     letterSpacing: 1,
-  },
-  secondaryBtn: {
-    marginTop: SPACING.sm,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.xl,
-    paddingVertical: SPACING.md,
-    borderRadius: BORDER_RADIUS.xl,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-    backgroundColor: COLORS.surface,
-  },
-  secondaryBtnText: {
-    color: COLORS.primary,
-    fontSize: FONT_SIZE.sm,
-    fontWeight: '700',
-    letterSpacing: 0.8,
   },
 });

@@ -19,7 +19,7 @@ const ROLE_OPTIONS: RoleOption[] = [
   {
     id: 'cliente',
     label: 'Cliente',
-    desc: 'Viajes y Market',
+    desc: 'Solicita viajes',
     icon: 'person',
     getColor: (c) => c.roleUser,
   },
@@ -29,20 +29,6 @@ const ROLE_OPTIONS: RoleOption[] = [
     desc: 'Ofrece viajes',
     icon: 'car',
     getColor: (c) => c.roleDriver,
-  },
-  {
-    id: 'repartidor',
-    label: 'Repartidor',
-    desc: 'Delivery Market',
-    icon: 'bicycle',
-    getColor: (c) => c.roleDelivery,
-  },
-  {
-    id: 'comercio',
-    label: 'Comercio',
-    desc: 'Gestiona tu tienda',
-    icon: 'storefront',
-    getColor: (c) => c.roleCommerce,
   },
 ];
 

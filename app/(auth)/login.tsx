@@ -4,7 +4,7 @@ import {
   KeyboardAvoidingView, Platform, TouchableOpacity, Alert, Image, Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
   GoogleSignin,
@@ -26,6 +26,7 @@ const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 export default function LoginScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ email?: string }>();
   const { login, loginWithGoogle } = useAuthStore();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
@@ -46,11 +47,12 @@ export default function LoginScreen() {
     return () => loop.stop();
   }, [blinkAnim]);
 
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(typeof params.email === 'string' ? params.email : '');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [needsVerification, setNeedsVerification] = useState(false);
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
 
   const validate = () => {
@@ -64,6 +66,7 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     setFormError(null);
+    setNeedsVerification(false);
     if (!validate()) return;
     setLoading(true);
     try {
@@ -72,7 +75,9 @@ export default function LoginScreen() {
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'No se pudo iniciar sesión';
       setFormError(msg);
-      if (Platform.OS !== 'web') {
+      if (msg.toLowerCase().includes('verificaci')) {
+        setNeedsVerification(true);
+      } else if (Platform.OS !== 'web') {
         Alert.alert('Error', msg);
       }
     } finally {
@@ -167,7 +172,24 @@ export default function LoginScreen() {
             {formError && (
               <View style={styles.errorBanner}>
                 <Ionicons name="alert-circle" size={18} color={colors.error} />
-                <Text style={styles.errorBannerText}>{formError}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.errorBannerText}>{formError}</Text>
+                  {needsVerification && (
+                    <TouchableOpacity
+                      style={{ marginTop: SPACING.xs }}
+                      onPress={() =>
+                        router.push({
+                          pathname: '/(auth)/verify-email',
+                          params: { email: email.trim().toLowerCase() },
+                        })
+                      }
+                    >
+                      <Text style={{ fontSize: FONT_SIZE.sm, color: colors.primary, fontWeight: '700' }}>
+                        Ingresar código de verificación →
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
             )}
 
