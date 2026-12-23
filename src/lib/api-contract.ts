@@ -100,6 +100,9 @@ export const API_ROUTES = {
   profile: {
     pagoMovil: '/auth/profile/pago-movil',
   },
+  upload: {
+    image: '/upload/image',
+  },
   chat: {
     conversations: '/chat/conversations',
     createServiceConversation: '/chat/service',

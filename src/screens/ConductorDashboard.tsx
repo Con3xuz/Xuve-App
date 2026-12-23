@@ -13,6 +13,7 @@ import {
   Platform,
   Animated,
   Easing,
+  Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,6 +28,11 @@ import { StatusBadge } from '../components/StatusBadge';
 import { getSafeErrorMessage } from '../utils/security';
 import { getLocalRatedServiceIds, markLocalServiceRated } from '../utils/ratedServices';
 import { normalizeServiceStatus } from '../lib/api-contract';
+import {
+  pickVehiclePhoto,
+  submitDriverVehicleVerification,
+  type PickedVehicleImage,
+} from '../utils/vehicleUpload';
 
 interface DriverStats {
   today_trips: number;
@@ -74,7 +80,7 @@ export default function ConductorDashboard() {
   const router = useRouter();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const { user, refreshUser } = useAuthStore();
+  const { user, refreshUser, updateUser } = useAuthStore();
 
   const [isOnline, setIsOnline] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -82,6 +88,11 @@ export default function ConductorDashboard() {
   const [toggleStage, setToggleStage] = useState<'locating' | 'updating' | null>(null);
   const [statusToast, setStatusToast] = useState<StatusToast | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+
+  // Vehicle verification form state
+  const [plateInput, setPlateInput] = useState(user?.vehicle?.plate_number || '');
+  const [pickedVehiclePhoto, setPickedVehiclePhoto] = useState<PickedVehicleImage | null>(null);
+  const [submittingVehicle, setSubmittingVehicle] = useState(false);
 
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const toastAnim = useRef(new Animated.Value(0)).current;
@@ -457,15 +468,82 @@ export default function ConductorDashboard() {
     outputRange: [-24, 0],
   });
 
+  const vehicle = user?.vehicle;
+  const isVehicleVerified = Boolean(vehicle?.is_verified);
+  const vehicleVerificationStatus = vehicle?.verification_status || (isVehicleVerified ? 'approved' : 'unsubmitted');
+
+  const handlePickDriverVehiclePhoto = async (source: 'camera' | 'gallery') => {
+    try {
+      const picked = await pickVehiclePhoto(source);
+      if (picked) setPickedVehiclePhoto(picked);
+    } catch (err: unknown) {
+      showStatusToast({
+        type: 'error',
+        title: 'Foto del vehículo',
+        message: err instanceof Error ? err.message : 'No se pudo obtener la imagen.',
+      });
+    }
+  };
+
+  const handleSubmitVehicleVerification = async () => {
+    if (!plateInput.trim() || plateInput.trim().length < 4) {
+      showStatusToast({
+        type: 'error',
+        title: 'Placa requerida',
+        message: 'Ingresa una placa válida (mínimo 4 caracteres).',
+      });
+      return;
+    }
+    if (!pickedVehiclePhoto) {
+      showStatusToast({
+        type: 'error',
+        title: 'Foto requerida',
+        message: 'Toma o selecciona una foto clara de tu vehículo.',
+      });
+      return;
+    }
+    setSubmittingVehicle(true);
+    try {
+      const updatedUser = await submitDriverVehicleVerification({
+        plateNumber: plateInput.trim(),
+        vehicleType: user?.sub_role || vehicle?.vehicle_type || 'carro_particular',
+        image: pickedVehiclePhoto,
+      });
+      if (updatedUser) updateUser(updatedUser);
+      setPickedVehiclePhoto(null);
+      await refreshUser();
+      if (Platform.OS !== 'web') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+      showStatusToast({
+        type: 'online',
+        title: 'Vehículo enviado a verificación',
+        message: 'Un administrador revisará tu placa y foto. Te avisaremos al aprobarse.',
+      });
+    } catch (err: unknown) {
+      showStatusToast({
+        type: 'error',
+        title: 'Error al enviar verificación',
+        message: getSafeErrorMessage(err, 'No se pudo subir la foto y placa del vehículo.'),
+      });
+    } finally {
+      setSubmittingVehicle(false);
+    }
+  };
+
   const onlineButtonLabel = togglingOnline
     ? !isOnline
       ? toggleStage === 'locating'
         ? 'Obteniendo ubicación...'
         : 'Conectando...'
       : 'Desconectando...'
-    : isOnline
-      ? 'DESCONECTARSE'
-      : 'PONERSE EN LÍNEA';
+    : !isVehicleVerified
+      ? vehicleVerificationStatus === 'pending'
+        ? 'VEHÍCULO EN REVISIÓN'
+        : 'VERIFICA TU VEHÍCULO PRIMERO'
+      : isOnline
+        ? 'DESCONECTARSE'
+        : 'PONERSE EN LÍNEA';
 
   return (
     <View style={styles.root}>
@@ -511,6 +589,140 @@ export default function ConductorDashboard() {
           </Text>
         </View>
       </View>
+
+      {/* Vehicle Verification Gate Card */}
+      {!isVehicleVerified && (
+        <View
+          style={[
+            styles.verifyCard,
+            vehicleVerificationStatus === 'rejected'
+              ? styles.verifyCardRejected
+              : vehicleVerificationStatus === 'pending'
+                ? styles.verifyCardPending
+                : styles.verifyCardUnsubmitted,
+          ]}
+        >
+          <View style={styles.verifyHeaderRow}>
+            <View
+              style={[
+                styles.verifyIconCircle,
+                {
+                  backgroundColor:
+                    vehicleVerificationStatus === 'rejected'
+                      ? colors.error + '20'
+                      : vehicleVerificationStatus === 'pending'
+                        ? colors.secondary + '20'
+                        : colors.roleDriver + '20',
+                },
+              ]}
+            >
+              <Ionicons
+                name={
+                  vehicleVerificationStatus === 'rejected'
+                    ? 'close-circle'
+                    : vehicleVerificationStatus === 'pending'
+                      ? 'time'
+                      : 'car-sport'
+                }
+                size={22}
+                color={
+                  vehicleVerificationStatus === 'rejected'
+                    ? colors.error
+                    : vehicleVerificationStatus === 'pending'
+                      ? colors.secondary
+                      : colors.roleDriver
+                }
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.verifyTitle}>
+                {vehicleVerificationStatus === 'pending'
+                  ? 'Vehículo en revisión'
+                  : vehicleVerificationStatus === 'rejected'
+                    ? 'Verificación rechazada'
+                    : 'Verifica tu vehículo para conducir'}
+              </Text>
+              <Text style={styles.verifySubtitle}>
+                {vehicleVerificationStatus === 'pending'
+                  ? `Placa ${vehicle?.plate_number || ''} enviada. Un administrador la revisará pronto.`
+                  : vehicleVerificationStatus === 'rejected'
+                    ? vehicle?.verification_rejection_reason ||
+                      'Corrige la placa o sube una foto más clara de tu vehículo.'
+                    : 'Envía la placa y una foto clara de tu vehículo para que un administrador apruebe tu cuenta.'}
+              </Text>
+            </View>
+          </View>
+
+          {vehicleVerificationStatus !== 'pending' && (
+            <View style={styles.verifyForm}>
+              <TextInput
+                style={styles.modalInput}
+                placeholder="Placa del vehículo (Ej: AB123CD)"
+                placeholderTextColor={colors.textLight}
+                value={plateInput}
+                onChangeText={(t) => setPlateInput(t.toUpperCase())}
+                autoCapitalize="characters"
+              />
+
+              {pickedVehiclePhoto ? (
+                <View style={styles.verifyPhotoPreviewWrap}>
+                  <Image
+                    source={{ uri: pickedVehiclePhoto.uri }}
+                    style={styles.verifyPhotoPreview}
+                    resizeMode="cover"
+                  />
+                  <TouchableOpacity
+                    style={styles.verifyRemovePhotoBtn}
+                    onPress={() => setPickedVehiclePhoto(null)}
+                  >
+                    <Ionicons name="close-circle" size={24} color={colors.error} />
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+
+              <View style={styles.verifyPhotoBtnsRow}>
+                <TouchableOpacity
+                  style={styles.verifyPhotoBtn}
+                  onPress={() => handlePickDriverVehiclePhoto('camera')}
+                  disabled={submittingVehicle}
+                >
+                  <Ionicons name="camera-outline" size={18} color={colors.roleDriver} />
+                  <Text style={styles.verifyPhotoBtnText}>Tomar foto</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.verifyPhotoBtn}
+                  onPress={() => handlePickDriverVehiclePhoto('gallery')}
+                  disabled={submittingVehicle}
+                >
+                  <Ionicons name="images-outline" size={18} color={colors.secondary} />
+                  <Text style={[styles.verifyPhotoBtnText, { color: colors.secondary }]}>
+                    Galería
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <TouchableOpacity
+                style={[styles.primaryRideBtn, submittingVehicle && { opacity: 0.7 }]}
+                onPress={handleSubmitVehicleVerification}
+                disabled={submittingVehicle}
+              >
+                {submittingVehicle ? (
+                  <ActivityIndicator size="small" color={colors.textOnPrimary} />
+                ) : (
+                  <Ionicons name="cloud-upload-outline" size={18} color={colors.textOnPrimary} />
+                )}
+                <Text style={styles.primaryRideBtnText}>
+                  {submittingVehicle
+                    ? 'ENVIANDO VERIFICACIÓN...'
+                    : vehicleVerificationStatus === 'rejected'
+                      ? 'REENVIAR PARA VERIFICACIÓN'
+                      : 'ENVIAR PARA VERIFICACIÓN'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      )}
 
       {/* Availability Control Card */}
       <View
@@ -560,14 +772,14 @@ export default function ConductorDashboard() {
         <TouchableOpacity
           activeOpacity={0.85}
           onPress={toggleOnline}
-          disabled={togglingOnline}
+          disabled={togglingOnline || !isVehicleVerified}
           style={[
             styles.availabilityActionBtn,
             isOnline ? styles.goOfflineBtn : styles.goOnlineBtn,
-            togglingOnline && styles.availabilityActionBtnBusy,
+            (togglingOnline || !isVehicleVerified) && styles.availabilityActionBtnBusy,
           ]}
           accessibilityRole="button"
-          accessibilityState={{ busy: togglingOnline, disabled: togglingOnline }}
+          accessibilityState={{ busy: togglingOnline, disabled: togglingOnline || !isVehicleVerified }}
         >
           {togglingOnline ? (
             <ActivityIndicator
@@ -1049,6 +1261,58 @@ function makeStyles(colors: XuveColors) {
     },
     statusPillDot: { width: 8, height: 8, borderRadius: 4 },
     statusPillText: { fontSize: FONT_SIZE.xs, fontWeight: '800', letterSpacing: 0.8 },
+    verifyCard: {
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xxl,
+      padding: SPACING.md,
+      borderWidth: 1.5,
+      marginBottom: SPACING.md,
+      gap: SPACING.md,
+      ...SHADOWS.sm,
+    },
+    verifyCardUnsubmitted: { borderColor: colors.roleDriver + '65' },
+    verifyCardPending: { borderColor: colors.secondary + '65' },
+    verifyCardRejected: { borderColor: colors.error + '75' },
+    verifyHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md },
+    verifyIconCircle: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    verifyTitle: { fontSize: FONT_SIZE.md + 1, fontWeight: '800', color: colors.text },
+    verifySubtitle: { fontSize: FONT_SIZE.xs + 1, color: colors.textSecondary, marginTop: 2, lineHeight: 17 },
+    verifyForm: { gap: SPACING.sm },
+    verifyPhotoPreviewWrap: {
+      position: 'relative',
+      borderRadius: BORDER_RADIUS.lg,
+      overflow: 'hidden',
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    verifyPhotoPreview: { width: '100%', height: 155, backgroundColor: colors.surfaceHighlight },
+    verifyRemovePhotoBtn: {
+      position: 'absolute',
+      top: 8,
+      right: 8,
+      backgroundColor: colors.surface,
+      borderRadius: 12,
+    },
+    verifyPhotoBtnsRow: { flexDirection: 'row', gap: SPACING.sm },
+    verifyPhotoBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 11,
+      borderRadius: BORDER_RADIUS.lg,
+      backgroundColor: colors.surfaceHighlight,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    verifyPhotoBtnText: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.roleDriver },
     availabilityCard: {
       borderRadius: BORDER_RADIUS.xxl,
       padding: SPACING.md,

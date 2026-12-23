@@ -125,6 +125,13 @@ function buildPinnedLocation(
   };
 }
 
+const QUICK_PICKUP_REFS = [
+  'En la entrada principal',
+  'En la esquina',
+  'Portón principal',
+  'Frente al edificio',
+] as const;
+
 export default function ClienteDashboard() {
   const router = useRouter();
   const { colors } = useTheme();
@@ -135,13 +142,15 @@ export default function ClienteDashboard() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState<(typeof SERVICE_TABS)[number]['id']>('viajes');
-  const [selectedVehicle, setSelectedVehicle] = useState<VehicleType | null>(null);
-  const [selectedPayment, setSelectedPayment] = useState<PaymentMethod | null>(null);
+  const [rideStep, setRideStep] = useState<1 | 2>(1);
+  const [selectedVehicle, setSelectedVehicle] = useState<VehicleType | null>(VEHICLE_OPTIONS[0]?.id ?? null);
+  const [selectedPayment, setSelectedPayment] = useState<PaymentMethod | null>(PAYMENT_OPTIONS[0]?.id ?? null);
   const [origin, setOrigin] = useState<GeoLocation | null>(null);
   const [destination, setDestination] = useState<GeoLocation | null>(null);
-  const [activePinTarget, setActivePinTarget] = useState<PinTarget>('origin');
+  const [activePinTarget, setActivePinTarget] = useState<PinTarget>('destination');
   const [pickupReference, setPickupReference] = useState('');
   const [dropoffReference, setDropoffReference] = useState('');
+  const [showDropoffRef, setShowDropoffRef] = useState(false);
   const [pickupPinConfirmed, setPickupPinConfirmed] = useState(false);
   const [dropoffPinConfirmed, setDropoffPinConfirmed] = useState(false);
   const [coverageInfo, setCoverageInfo] = useState<CoverageInfo | null>(null);
@@ -211,8 +220,8 @@ export default function ClienteDashboard() {
         shortAddress: 'Ubicación actual',
         source: 'device',
       });
-      setPickupPinConfirmed(false);
-      setActivePinTarget('origin');
+      setPickupPinConfirmed(true);
+      setActivePinTarget('destination');
     }
   }, [gpsLocation, origin]);
 
@@ -340,15 +349,27 @@ export default function ClienteDashboard() {
   const applyLocationChange = useCallback((target: PinTarget, location: GeoLocation | null) => {
     if (target === 'origin') {
       setOrigin(location);
-      setPickupPinConfirmed(false);
+      setPickupPinConfirmed(Boolean(location));
+      if (location) setActivePinTarget('destination');
     } else {
       setDestination(location);
-      setDropoffPinConfirmed(false);
+      setDropoffPinConfirmed(Boolean(location));
     }
     setQuote(null);
     setQuoteError(null);
-    setActivePinTarget(target);
   }, []);
+
+  const handleSwapLocations = useCallback(() => {
+    if (!origin && !destination) return;
+    const prevOrigin = origin;
+    const prevDest = destination;
+    setOrigin(prevDest);
+    setDestination(prevOrigin);
+    setPickupPinConfirmed(Boolean(prevDest));
+    setDropoffPinConfirmed(Boolean(prevOrigin));
+    setQuote(null);
+    setQuoteError(null);
+  }, [destination, origin]);
 
   const handleOriginSelect = useCallback((location: GeoLocation | null) => {
     applyLocationChange('origin', location);
@@ -541,181 +562,326 @@ export default function ClienteDashboard() {
     );
   };
 
+  const canAdvanceToStep2 = Boolean(origin && destination && isPickupCovered);
+
+  const missingRideReason = !origin
+    ? 'Selecciona tu punto de origen'
+    : !destination
+      ? 'Selecciona tu destino'
+      : !isPickupCovered
+        ? 'Tu punto de recogida está fuera de cobertura'
+        : isQuoteLoading
+          ? 'Calculando tarifa...'
+          : !quote
+            ? 'Esperando cotización de ruta'
+            : pickupReference.trim().length < 4
+              ? 'Elige o escribe una referencia de recogida'
+              : !selectedVehicle
+                ? 'Selecciona un vehículo'
+                : !selectedPayment
+                  ? 'Selecciona un método de pago'
+                  : null;
+
   const renderViajesTab = () => (
     <View style={styles.tabContent}>
-      <View style={styles.locationContainer}>
-        <View style={{ zIndex: 200 }}>
-          <LocationSearchInput
-            placeholder="¿Dónde te recogemos?"
-            value={origin}
-            onLocationSelect={handleOriginSelect}
-            dotColor={colors.primary}
-            iconColor={colors.primary}
-            userLocation={gpsLocation}
-          />
-        </View>
-        <View style={styles.locationDivider} />
-        <View style={{ zIndex: 100 }}>
-          <LocationSearchInput
-            placeholder="¿A dónde vas?"
-            value={destination}
-            onLocationSelect={handleDestinationSelect}
-            dotColor={colors.accent}
-            iconColor={colors.accent}
-            userLocation={gpsLocation}
-          />
-        </View>
+      {/* Stepper indicator */}
+      <View style={styles.rideStepperRow}>
+        <TouchableOpacity
+          style={[styles.rideStepPill, rideStep === 1 && styles.rideStepPillActive]}
+          onPress={() => setRideStep(1)}
+        >
+          <Text style={[styles.rideStepPillText, rideStep === 1 && styles.rideStepPillTextActive]}>
+            1. Ruta
+          </Text>
+        </TouchableOpacity>
+        <Ionicons name="chevron-forward" size={14} color={colors.textLight} />
+        <TouchableOpacity
+          style={[
+            styles.rideStepPill,
+            rideStep === 2 && styles.rideStepPillActive,
+            !canAdvanceToStep2 && { opacity: 0.5 },
+          ]}
+          disabled={!canAdvanceToStep2}
+          onPress={() => setRideStep(2)}
+        >
+          <Text style={[styles.rideStepPillText, rideStep === 2 && styles.rideStepPillTextActive]}>
+            2. Confirmar y pedir
+          </Text>
+        </TouchableOpacity>
       </View>
 
-      {renderCoverageCard()}
+      {rideStep === 1 ? (
+        <>
+          {/* Route inputs with swap button */}
+          <View style={styles.locationContainer}>
+            <View style={styles.locationInputsRow}>
+              <View style={{ flex: 1 }}>
+                <View style={{ zIndex: 200 }}>
+                  <LocationSearchInput
+                    placeholder="¿Dónde te recogemos?"
+                    value={origin}
+                    onLocationSelect={handleOriginSelect}
+                    dotColor={colors.primary}
+                    iconColor={colors.primary}
+                    userLocation={gpsLocation}
+                  />
+                </View>
+                <View style={styles.locationDivider} />
+                <View style={{ zIndex: 100 }}>
+                  <LocationSearchInput
+                    placeholder="¿A dónde vas?"
+                    value={destination}
+                    onLocationSelect={handleDestinationSelect}
+                    dotColor={colors.accent}
+                    iconColor={colors.accent}
+                    userLocation={gpsLocation}
+                  />
+                </View>
+              </View>
+              <TouchableOpacity
+                style={styles.swapBtn}
+                onPress={handleSwapLocations}
+                accessibilityLabel="Intercambiar origen y destino"
+              >
+                <Ionicons name="swap-vertical" size={20} color={colors.primary} />
+              </TouchableOpacity>
+            </View>
+          </View>
 
-      <View style={styles.pinCard}>
-        <View style={styles.cardHeaderRow}>
-          <View>
-            <Text style={styles.cardTitle}>Confirma la ubicación con pin</Text>
-            <Text style={styles.cardSubtitle}>
-              Toca el mapa o arrastra el pin seleccionado para confirmar la ubicación exacta.
+          {renderCoverageCard()}
+
+          {/* Interactive Map Card */}
+          <View style={styles.pinCard}>
+            <View style={styles.pinToggleRow}>
+              <TouchableOpacity
+                style={[styles.pinToggle, activePinTarget === 'origin' && styles.pinToggleActive]}
+                onPress={() => setActivePinTarget('origin')}
+              >
+                <Ionicons
+                  name="radio-button-on"
+                  size={14}
+                  color={activePinTarget === 'origin' ? colors.primary : colors.textLight}
+                />
+                <Text
+                  style={[
+                    styles.pinToggleText,
+                    activePinTarget === 'origin' && styles.pinToggleTextActive,
+                  ]}
+                >
+                  Ajustar origen
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.pinToggle, activePinTarget === 'destination' && styles.pinToggleActive]}
+                onPress={() => setActivePinTarget('destination')}
+              >
+                <Ionicons
+                  name="flag"
+                  size={14}
+                  color={activePinTarget === 'destination' ? colors.primary : colors.textLight}
+                />
+                <Text
+                  style={[
+                    styles.pinToggleText,
+                    activePinTarget === 'destination' && styles.pinToggleTextActive,
+                  ]}
+                >
+                  Ajustar destino
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <OmniMapView
+              origin={origin}
+              destination={destination}
+              activePinTarget={activePinTarget}
+              showUserLocation
+              userLocation={gpsLocation}
+              onMapPress={handleMapPress}
+              onOriginDragEnd={(coords) => {
+                setActivePinTarget('origin');
+                handleMapPinUpdate('origin', coords);
+              }}
+              onDestinationDragEnd={(coords) => {
+                setActivePinTarget('destination');
+                handleMapPinUpdate('destination', coords);
+              }}
+              routeCoordinates={quote?.routeCoordinates}
+              style={styles.mapView}
+            />
+            <Text style={styles.mapHintText}>
+              Toca o arrastra en el mapa para ajustar el {activePinTarget === 'origin' ? 'origen' : 'destino'}.
             </Text>
           </View>
-        </View>
 
-        <View style={styles.pinToggleRow}>
-          <TouchableOpacity
-            style={[styles.pinToggle, activePinTarget === 'origin' && styles.pinToggleActive]}
-            onPress={() => setActivePinTarget('origin')}
-          >
-            <Ionicons name="radio-button-on" size={14} color={activePinTarget === 'origin' ? colors.primary : colors.textLight} />
-            <Text style={[styles.pinToggleText, activePinTarget === 'origin' && styles.pinToggleTextActive]}>Origen</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.pinToggle, activePinTarget === 'destination' && styles.pinToggleActive]}
-            onPress={() => setActivePinTarget('destination')}
-          >
-            <Ionicons name="flag" size={14} color={activePinTarget === 'destination' ? colors.primary : colors.textLight} />
-            <Text style={[styles.pinToggleText, activePinTarget === 'destination' && styles.pinToggleTextActive]}>Destino</Text>
-          </TouchableOpacity>
-        </View>
+          {origin && destination ? renderQuoteCard() : null}
 
-        <View style={styles.pinStatusRow}>
-          <View style={[styles.statusBadge, pickupPinConfirmed ? styles.statusBadgeSuccess : styles.statusBadgeWarning]}>
-            <Text style={[styles.statusBadgeText, pickupPinConfirmed ? styles.statusBadgeTextSuccess : styles.statusBadgeTextWarning]}>
-              {pickupPinConfirmed ? 'Origen confirmado' : 'Origen pendiente'}
+          <TouchableOpacity
+            style={[styles.requestButton, !canAdvanceToStep2 && styles.requestButtonDisabled]}
+            disabled={!canAdvanceToStep2}
+            onPress={() => {
+              if (!pickupPinConfirmed && origin) setPickupPinConfirmed(true);
+              setRideStep(2);
+            }}
+          >
+            <Text style={styles.requestButtonText}>
+              {quote
+                ? `CONTINUAR • ${formatMoney(quote.estimatedFare)}`
+                : !destination
+                  ? 'SELECCIONA TU DESTINO'
+                  : !isPickupCovered
+                    ? 'ZONA SIN COBERTURA'
+                    : 'CONTINUAR'}
             </Text>
+            <Ionicons name="arrow-forward" size={18} color={colors.textOnPrimary} />
+          </TouchableOpacity>
+        </>
+      ) : (
+        <>
+          {/* Compact Route Summary with Edit */}
+          <View style={styles.routeSummaryCard}>
+            <View style={{ flex: 1, gap: 6 }}>
+              <View style={styles.routeSummaryLine}>
+                <View style={[styles.routeDot, { backgroundColor: colors.primary }]} />
+                <Text style={styles.routeSummaryText} numberOfLines={1}>
+                  {origin?.shortAddress || origin?.address || origin?.name || 'Origen'}
+                </Text>
+              </View>
+              <View style={styles.routeSummaryLine}>
+                <View style={[styles.routeDot, { backgroundColor: colors.accent }]} />
+                <Text style={styles.routeSummaryText} numberOfLines={1}>
+                  {destination?.shortAddress || destination?.address || destination?.name || 'Destino'}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity style={styles.editRouteBtn} onPress={() => setRideStep(1)}>
+              <Ionicons name="pencil" size={14} color={colors.primary} />
+              <Text style={styles.editRouteBtnText}>Editar</Text>
+            </TouchableOpacity>
           </View>
-          <View style={[styles.statusBadge, dropoffPinConfirmed ? styles.statusBadgeInfo : styles.statusBadgeNeutral]}>
-            <Text style={[styles.statusBadgeText, dropoffPinConfirmed ? styles.statusBadgeTextInfo : styles.statusBadgeTextNeutral]}>
-              {dropoffPinConfirmed ? 'Destino ajustado' : 'Destino opcional'}
+
+          {renderQuoteCard()}
+
+          {/* Vehicle Selection */}
+          <Text style={styles.sectionLabel}>VEHÍCULO</Text>
+          <View style={styles.optionsRow}>
+            {VEHICLE_OPTIONS.map((vehicle) => (
+              <TouchableOpacity
+                key={vehicle.id}
+                style={[styles.optionCard, selectedVehicle === vehicle.id && styles.optionCardActive]}
+                onPress={() => setSelectedVehicle(vehicle.id)}
+              >
+                <Ionicons
+                  name={vehicle.icon as any}
+                  size={24}
+                  color={selectedVehicle === vehicle.id ? colors.primary : colors.textSecondary}
+                />
+                <Text style={[styles.optionLabel, selectedVehicle === vehicle.id && styles.optionLabelActive]}>
+                  {vehicle.label}
+                </Text>
+                <Text style={styles.optionTime}>{vehicle.estimatedTime}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Payment Selection */}
+          <Text style={styles.sectionLabel}>MÉTODO DE PAGO</Text>
+          <View style={styles.optionsRow}>
+            {PAYMENT_OPTIONS.map((payment) => (
+              <TouchableOpacity
+                key={payment.id}
+                style={[styles.optionCard, selectedPayment === payment.id && styles.optionCardCyan]}
+                onPress={() => setSelectedPayment(payment.id)}
+              >
+                <Ionicons
+                  name={payment.icon as any}
+                  size={24}
+                  color={selectedPayment === payment.id ? colors.secondary : colors.textSecondary}
+                />
+                <Text style={[styles.optionLabel, selectedPayment === payment.id && { color: colors.secondary }]}>
+                  {payment.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Reference with Quick Chips */}
+          <View style={styles.referenceCard}>
+            <Text style={styles.cardTitle}>Punto de referencia (obligatorio)</Text>
+            <View style={styles.quickChipsWrap}>
+              {QUICK_PICKUP_REFS.map((chip) => {
+                const active = pickupReference.trim().toLowerCase() === chip.toLowerCase();
+                return (
+                  <TouchableOpacity
+                    key={chip}
+                    style={[styles.quickChip, active && styles.quickChipActive]}
+                    onPress={() => setPickupReference(chip)}
+                  >
+                    <Text style={[styles.quickChipText, active && styles.quickChipTextActive]}>
+                      {chip}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <TextInput
+              style={styles.referenceInput}
+              value={pickupReference}
+              onChangeText={setPickupReference}
+              placeholder="Ej: Torre A, frente a la panadería, portón gris"
+              placeholderTextColor={colors.textLight}
+            />
+            <TouchableOpacity
+              style={styles.toggleOptionalRefBtn}
+              onPress={() => setShowDropoffRef((v) => !v)}
+            >
+              <Ionicons
+                name={showDropoffRef ? 'remove-circle-outline' : 'add-circle-outline'}
+                size={15}
+                color={colors.secondary}
+              />
+              <Text style={styles.toggleOptionalRefText}>
+                {showDropoffRef ? 'Ocultar referencia de destino' : 'Agregar referencia de destino (opcional)'}
+              </Text>
+            </TouchableOpacity>
+            {showDropoffRef && (
+              <TextInput
+                style={[styles.referenceInput, styles.referenceInputSecondary]}
+                value={dropoffReference}
+                onChangeText={setDropoffReference}
+                placeholder="Referencia del destino (opcional)"
+                placeholderTextColor={colors.textLight}
+              />
+            )}
+          </View>
+
+          {missingRideReason && !isRequestingRide ? (
+            <View style={styles.missingHintRow}>
+              <Ionicons name="information-circle-outline" size={16} color={colors.primary} />
+              <Text style={styles.missingHintText}>{missingRideReason}</Text>
+            </View>
+          ) : null}
+
+          <TouchableOpacity
+            style={[styles.requestButton, !canRequestRide && styles.requestButtonDisabled]}
+            onPress={handleRequestRide}
+            disabled={!canRequestRide}
+          >
+            {isRequestingRide ? (
+              <ActivityIndicator size="small" color={colors.textOnPrimary} />
+            ) : (
+              <Ionicons name="navigate" size={20} color={colors.textOnPrimary} />
+            )}
+            <Text style={styles.requestButtonText}>
+              {isRequestingRide
+                ? 'BUSCANDO CONDUCTOR...'
+                : quote
+                  ? `PEDIR VIAJE • ${formatMoney(quote.estimatedFare)}`
+                  : 'PEDIR VIAJE'}
             </Text>
-          </View>
-        </View>
-
-        <OmniMapView
-          origin={origin}
-          destination={destination}
-          activePinTarget={activePinTarget}
-          showUserLocation
-          userLocation={gpsLocation}
-          onMapPress={handleMapPress}
-          onOriginDragEnd={(coords) => {
-            setActivePinTarget('origin');
-            handleMapPinUpdate('origin', coords);
-          }}
-          onDestinationDragEnd={(coords) => {
-            setActivePinTarget('destination');
-            handleMapPinUpdate('destination', coords);
-          }}
-          routeCoordinates={quote?.routeCoordinates}
-          style={styles.mapView}
-        />
-
-        <View style={styles.pinActionsRow}>
-          <TouchableOpacity
-            style={[styles.secondaryButton, !origin && styles.secondaryButtonDisabled]}
-            disabled={!origin}
-            onPress={() => handleConfirmPin('origin')}
-          >
-            <Ionicons name="checkmark-circle" size={18} color={colors.primary} />
-            <Text style={styles.secondaryButtonText}>Confirmar origen</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.secondaryButton, !destination && styles.secondaryButtonDisabled]}
-            disabled={!destination}
-            onPress={() => handleConfirmPin('destination')}
-          >
-            <Ionicons name="flag" size={18} color={colors.secondary} />
-            <Text style={styles.secondaryButtonText}>Ajustar destino</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <View style={styles.referenceCard}>
-        <Text style={styles.cardTitle}>Referencia del viaje</Text>
-        <Text style={styles.cardSubtitle}>
-          La referencia de recogida es obligatoria para ayudar al conductor a ubicarte mejor.
-        </Text>
-        <TextInput
-          style={styles.referenceInput}
-          value={pickupReference}
-          onChangeText={setPickupReference}
-          placeholder="Ej: Torre A, frente a la panadería, portón gris"
-          placeholderTextColor={colors.textLight}
-          multiline
-        />
-        <TextInput
-          style={[styles.referenceInput, styles.referenceInputSecondary]}
-          value={dropoffReference}
-          onChangeText={setDropoffReference}
-          placeholder="Referencia del destino (opcional)"
-          placeholderTextColor={colors.textLight}
-          multiline
-        />
-      </View>
-
-      {renderQuoteCard()}
-
-      <Text style={styles.sectionLabel}>SELECCIONA TU VEHÍCULO</Text>
-      <View style={styles.optionsRow}>
-        {VEHICLE_OPTIONS.map((vehicle) => (
-          <TouchableOpacity
-            key={vehicle.id}
-            style={[styles.optionCard, selectedVehicle === vehicle.id && styles.optionCardActive]}
-            onPress={() => setSelectedVehicle(vehicle.id)}
-          >
-            <Ionicons name={vehicle.icon as any} size={24} color={selectedVehicle === vehicle.id ? colors.primary : colors.textSecondary} />
-            <Text style={[styles.optionLabel, selectedVehicle === vehicle.id && styles.optionLabelActive]}>{vehicle.label}</Text>
-            <Text style={styles.optionTime}>{vehicle.estimatedTime}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <Text style={styles.sectionLabel}>¿CÓMO VAS A PAGAR?</Text>
-      <View style={styles.optionsRow}>
-        {PAYMENT_OPTIONS.map((payment) => (
-          <TouchableOpacity
-            key={payment.id}
-            style={[styles.optionCard, selectedPayment === payment.id && styles.optionCardCyan]}
-            onPress={() => setSelectedPayment(payment.id)}
-          >
-            <Ionicons name={payment.icon as any} size={24} color={selectedPayment === payment.id ? colors.secondary : colors.textSecondary} />
-            <Text style={[styles.optionLabel, selectedPayment === payment.id && { color: colors.secondary }]}>{payment.label}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <TouchableOpacity
-        style={[styles.requestButton, !canRequestRide && styles.requestButtonDisabled]}
-        onPress={handleRequestRide}
-        disabled={!canRequestRide}
-      >
-        <Ionicons name="navigate" size={20} color={colors.textOnPrimary} />
-        <Text style={styles.requestButtonText}>
-          {isRequestingRide
-            ? 'SOLICITANDO...'
-            : quote
-              ? `SOLICITAR VIAJE • ${formatMoney(quote.estimatedFare)}`
-              : 'SOLICITAR VIAJE'}
-        </Text>
-      </TouchableOpacity>
+        </>
+      )}
 
       <View style={styles.quickActionsRow}>
         <TouchableOpacity style={styles.quickActionLink} onPress={() => router.push('/(main)/service-history')}>
@@ -1447,5 +1613,146 @@ function makeStyles(colors: XuveColors) {
       alignItems: 'center',
     },
     ratingSubmitText: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: colors.textOnPrimary },
+    rideStepperRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.xs,
+      marginBottom: SPACING.xs,
+    },
+    rideStepPill: {
+      paddingHorizontal: SPACING.md,
+      paddingVertical: 6,
+      borderRadius: BORDER_RADIUS.full,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    rideStepPillActive: {
+      backgroundColor: colors.primary + '18',
+      borderColor: colors.primary,
+    },
+    rideStepPillText: {
+      fontSize: FONT_SIZE.xs,
+      fontWeight: '700',
+      color: colors.textSecondary,
+    },
+    rideStepPillTextActive: {
+      color: colors.primary,
+    },
+    locationInputsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+    },
+    swapBtn: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      backgroundColor: colors.surfaceHighlight,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    mapHintText: {
+      fontSize: FONT_SIZE.xs,
+      color: colors.textLight,
+      textAlign: 'center',
+      marginTop: SPACING.xs,
+    },
+    routeSummaryCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xl,
+      padding: SPACING.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    routeSummaryLine: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+    },
+    routeDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+    },
+    routeSummaryText: {
+      flex: 1,
+      fontSize: FONT_SIZE.sm,
+      fontWeight: '600',
+      color: colors.text,
+    },
+    editRouteBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: SPACING.sm + 2,
+      paddingVertical: 6,
+      borderRadius: BORDER_RADIUS.full,
+      backgroundColor: colors.primary + '15',
+      borderWidth: 1,
+      borderColor: colors.primary + '40',
+    },
+    editRouteBtnText: {
+      fontSize: FONT_SIZE.xs,
+      fontWeight: '700',
+      color: colors.primary,
+    },
+    quickChipsWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: SPACING.xs + 2,
+      marginTop: SPACING.xs,
+      marginBottom: SPACING.sm,
+    },
+    quickChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: BORDER_RADIUS.full,
+      backgroundColor: colors.surfaceHighlight,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    quickChipActive: {
+      backgroundColor: colors.primary + '1C',
+      borderColor: colors.primary,
+    },
+    quickChipText: {
+      fontSize: FONT_SIZE.xs,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    quickChipTextActive: {
+      color: colors.primary,
+      fontWeight: '700',
+    },
+    toggleOptionalRefBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginTop: SPACING.sm,
+      alignSelf: 'flex-start',
+    },
+    toggleOptionalRefText: {
+      fontSize: FONT_SIZE.xs,
+      fontWeight: '600',
+      color: colors.secondary,
+    },
+    missingHintRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 4,
+    },
+    missingHintText: {
+      fontSize: FONT_SIZE.xs + 1,
+      color: colors.primary,
+      fontWeight: '600',
+    },
   });
 }

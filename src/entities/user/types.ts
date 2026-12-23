@@ -27,6 +27,8 @@ export interface PagoMovilInfo {
   cedula_last4?: string | null;
 }
 
+export type VehicleVerificationStatus = 'unsubmitted' | 'pending' | 'approved' | 'rejected';
+
 export interface DriverVehicleInfo {
   vehicle_type?: string | null;
   plate_number?: string | null;
@@ -35,6 +37,10 @@ export interface DriverVehicleInfo {
   vehicle_year?: number | null;
   vehicle_color?: string | null;
   license_category?: string | null;
+  vehicle_photo_url?: string | null;
+  verification_status?: VehicleVerificationStatus | null;
+  verification_rejection_reason?: string | null;
+  verified_at?: string | null;
   is_verified?: boolean;
 }
 
