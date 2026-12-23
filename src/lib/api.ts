@@ -6,7 +6,7 @@ import { API_ROUTES } from './api-contract';
 
 const ACCESS_TOKEN_STORAGE_KEY = 'xuve_access_token';
 const REFRESH_TOKEN_STORAGE_KEY = 'xuve_refresh_token';
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 35000;
 const DEFAULT_BACKEND_URL = 'http://localhost:8001';
 
 type UnauthorizedHandler = () => void | Promise<void>;
@@ -175,7 +175,9 @@ api.interceptors.response.use(
       reqUrl.includes(API_ROUTES.auth.register) ||
       reqUrl.includes(API_ROUTES.auth.googleSession) ||
       reqUrl.includes(API_ROUTES.auth.forgotPassword) ||
-      reqUrl.includes(API_ROUTES.auth.resetPassword);
+      reqUrl.includes(API_ROUTES.auth.resetPassword) ||
+      reqUrl.includes(API_ROUTES.auth.verifyEmail) ||
+      reqUrl.includes(API_ROUTES.auth.resendVerification);
 
     if (status === 402) {
       const rawDetail = error?.response?.data?.detail;
