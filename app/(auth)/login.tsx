@@ -91,6 +91,11 @@ export default function LoginScreen() {
     setGoogleLoading(true);
     try {
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      try {
+        await GoogleSignin.signOut();
+      } catch {
+        // Ignorar si no había una sesión previa de Google en caché
+      }
       const response = await GoogleSignin.signIn();
       if (isCancelledResponse(response)) return;
       if (isSuccessResponse(response) && response.data.idToken) {
