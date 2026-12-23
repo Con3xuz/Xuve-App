@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { create } from 'zustand';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import api, {
   setSessionTokens,
   removeToken,
@@ -279,6 +280,15 @@ export const useAuthStore = create<AuthState>((set) => ({
       await api.post(API_ROUTES.auth.logout, {}, { headers });
     } catch {
       // Ignore network/revocation errors during logout
+    }
+    if (Platform.OS !== 'web') {
+      try {
+        if (GoogleSignin.hasPreviousSignIn()) {
+          await GoogleSignin.signOut();
+        }
+      } catch {
+        // Ignore if Google Sign-In wasn't configured or had no active session
+      }
     }
     await removeToken();
     queryClient.clear();
