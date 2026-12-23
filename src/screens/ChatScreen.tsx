@@ -35,6 +35,30 @@ export default function ChatScreen() {
   const [loading, setLoading]               = useState(false);
   const [errorMessage, setErrorMessage]     = useState<string | null>(null);
   const flatListRef = useRef<FlatList>(null);
+  const lastMessageAtRef = useRef<string | null>(null);
+
+  const mergeUniqueMessages = useCallback((prev: Message[], incoming: Message[]): Message[] => {
+    if (!incoming.length) return prev;
+    const seen = new Set(prev.map((m) => String(m.message_id)));
+    const next = [...prev];
+    for (const msg of incoming) {
+      if (!msg?.message_id) continue;
+      const key = String(msg.message_id);
+      if (!seen.has(key)) {
+        seen.add(key);
+        next.push(msg);
+      }
+    }
+    return next;
+  }, []);
+
+  const updateLastMessageAt = useCallback((timestamp?: string | null) => {
+    if (!timestamp) return;
+    if (!lastMessageAtRef.current || timestamp > lastMessageAtRef.current) {
+      lastMessageAtRef.current = timestamp;
+      setLastMessageAt(timestamp);
+    }
+  }, []);
 
   const createServiceConversation = useCallback(async () => {
     if (!serviceId || !serviceType || !providerId) throw new Error('Faltan parámetros para crear conversación');
@@ -53,8 +77,9 @@ export default function ChatScreen() {
       const response = await api.get(API_ROUTES.chat.serviceConversation(serviceType, serviceId));
       const convId: string    = response.data.conversation_id;
       const fetched: Message[] = response.data.messages || [];
-      setConversationId(convId); setMessages(fetched);
-      if (fetched.length > 0) setLastMessageAt(fetched[fetched.length - 1].created_at);
+      setConversationId(convId);
+      setMessages(mergeUniqueMessages([], fetched));
+      if (fetched.length > 0) updateLastMessageAt(fetched[fetched.length - 1].created_at);
       api.post(API_ROUTES.chat.markConversationRead(convId)).catch(() => {});
     } catch (error: any) {
       if (error.response?.status === 404 && providerId) {
@@ -64,37 +89,43 @@ export default function ChatScreen() {
             setConversationId(createdId);
             const r = await api.get(API_ROUTES.chat.serviceConversation(serviceType, serviceId));
             const fetched: Message[] = r.data.messages || [];
-            setMessages(fetched);
-            if (fetched.length > 0) setLastMessageAt(fetched[fetched.length - 1].created_at);
+            setMessages(mergeUniqueMessages([], fetched));
+            if (fetched.length > 0) updateLastMessageAt(fetched[fetched.length - 1].created_at);
             return;
           }
         } catch { /* fall through */ }
       }
       setErrorMessage(providerId ? 'No se pudo cargar el chat. Intenta de nuevo más tarde.' : 'Aún no hay proveedor asignado para este servicio.');
     }
-  }, [createServiceConversation, providerId, serviceId, serviceType]);
+  }, [createServiceConversation, mergeUniqueMessages, providerId, serviceId, serviceType, updateLastMessageAt]);
 
   const pollNewMessages = useCallback(async () => {
     if (!conversationId) return;
     try {
-      const p = lastMessageAt ? { since: lastMessageAt } : {};
+      const since = lastMessageAtRef.current || lastMessageAt;
+      const p = since ? { since } : {};
       const response = await api.get(API_ROUTES.chat.conversationMessages(conversationId), { params: p });
       const newMsgs: Message[] = response.data.messages || [];
       if (newMsgs.length > 0) {
-        setMessages((prev) => [...prev, ...newMsgs]);
-        setLastMessageAt(newMsgs[newMsgs.length - 1].created_at);
+        setMessages((prev) => mergeUniqueMessages(prev, newMsgs));
+        updateLastMessageAt(newMsgs[newMsgs.length - 1].created_at);
         api.post(API_ROUTES.chat.markConversationRead(conversationId)).catch(() => {});
       }
     } catch { /* silencioso */ }
-  }, [conversationId, lastMessageAt]);
+  }, [conversationId, lastMessageAt, mergeUniqueMessages, updateLastMessageAt]);
 
   const sendMessage = async () => {
-    if (!newMessage.trim()) return;
+    const content = newMessage.trim();
+    if (!content || loading) return;
     if (!conversationId) { setErrorMessage('Conversación no disponible.'); return; }
     setLoading(true);
     try {
-      const response = await api.post(API_ROUTES.chat.conversationMessages(conversationId), { content: newMessage.trim() });
-      setMessages((prev) => [...prev, response.data.message || response.data]);
+      const response = await api.post(API_ROUTES.chat.conversationMessages(conversationId), { content });
+      const sentMsg: Message = response.data.message || response.data;
+      if (sentMsg?.created_at) {
+        updateLastMessageAt(sentMsg.created_at);
+      }
+      setMessages((prev) => mergeUniqueMessages(prev, [sentMsg]));
       setNewMessage('');
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
     } catch {

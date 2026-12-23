@@ -8,6 +8,7 @@ import {
   Platform,
   TouchableOpacity,
   Alert,
+  Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -20,6 +21,11 @@ import {
   CONDUCTOR_SUB_ROLES,
   type SelfServiceRole,
 } from '../../src/entities/user';
+import {
+  pickVehiclePhoto,
+  submitDriverVehicleVerification,
+  type PickedVehicleImage,
+} from '../../src/utils/vehicleUpload';
 
 const ROLES: { id: SelfServiceRole; label: string; icon: string; desc: string }[] = [
   { id: 'cliente', label: 'Cliente', icon: 'person', desc: 'Solicita viajes y servicios' },
@@ -28,7 +34,7 @@ const ROLES: { id: SelfServiceRole; label: string; icon: string; desc: string }[
 
 export default function RegisterScreen() {
   const router = useRouter();
-  const { register } = useAuthStore();
+  const { register, updateUser } = useAuthStore();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
@@ -40,6 +46,8 @@ export default function RegisterScreen() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [plateNumber, setPlateNumber] = useState('');
+  const [vehiclePhoto, setVehiclePhoto] = useState<PickedVehicleImage | null>(null);
   const [loading, setLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -86,8 +94,34 @@ export default function RegisterScreen() {
     if (password !== confirmPassword) {
       newErrors.confirmPassword = 'Las contraseñas no coinciden';
     }
+    if (selectedRole === 'conductor') {
+      if (!plateNumber.trim() || plateNumber.trim().length < 4) {
+        newErrors.plateNumber = 'Ingresa la placa de tu vehículo (mín. 4 caracteres)';
+      }
+      if (!vehiclePhoto) {
+        newErrors.vehiclePhoto = 'Sube o toma una foto clara de tu vehículo';
+      }
+    }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
+  };
+
+  const handlePickPhoto = async (source: 'camera' | 'gallery') => {
+    try {
+      const picked = await pickVehiclePhoto(source);
+      if (picked) {
+        setVehiclePhoto(picked);
+        setErrors((prev) => {
+          const next = { ...prev };
+          delete next.vehiclePhoto;
+          return next;
+        });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'No se pudo seleccionar la foto';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Foto del vehículo', msg);
+    }
   };
 
   const handleRegister = async () => {
@@ -108,6 +142,18 @@ export default function RegisterScreen() {
       });
 
       if (result.autoLoggedIn) {
+        if (selectedRole === 'conductor' && vehiclePhoto && plateNumber.trim()) {
+          try {
+            const updated = await submitDriverVehicleVerification({
+              plateNumber: plateNumber.trim(),
+              vehicleType: effectiveSubRole,
+              image: vehiclePhoto,
+            });
+            if (updated) updateUser(updated);
+          } catch {
+            // Si falla la subida aquí, el conductor podrá subirla desde su panel
+          }
+        }
         router.replace('/(main)/home');
         return;
       }
@@ -265,6 +311,62 @@ export default function RegisterScreen() {
           icon="lock-closed-outline"
           error={errors.confirmPassword}
         />
+
+        {selectedRole === 'conductor' && (
+          <View style={styles.vehicleVerifyBox}>
+            <View style={styles.vehicleVerifyHeader}>
+              <Ionicons name="shield-checkmark" size={18} color={colors.primary} />
+              <Text style={styles.vehicleVerifyTitle}>Verificación del vehículo</Text>
+            </View>
+            <Text style={styles.vehicleVerifyHint}>
+              Ingresa la placa y una foto clara de tu vehículo. Un administrador la aprobará antes de que puedas ponerte en línea.
+            </Text>
+
+            <Input
+              label="Placa del vehículo"
+              placeholder="Ej: AB123CD"
+              value={plateNumber}
+              onChangeText={(t) => setPlateNumber(t.toUpperCase())}
+              autoCapitalize="characters"
+              icon="car-outline"
+              error={errors.plateNumber}
+            />
+
+            <Text style={styles.photoLabel}>Foto del vehículo</Text>
+            {vehiclePhoto ? (
+              <View style={styles.photoPreviewWrap}>
+                <Image source={{ uri: vehiclePhoto.uri }} style={styles.photoPreview} resizeMode="cover" />
+                <TouchableOpacity
+                  style={styles.removePhotoBtn}
+                  onPress={() => setVehiclePhoto(null)}
+                >
+                  <Ionicons name="close-circle" size={24} color={colors.error} />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            <View style={styles.photoButtonsRow}>
+              <TouchableOpacity
+                style={styles.photoPickBtn}
+                onPress={() => handlePickPhoto('camera')}
+              >
+                <Ionicons name="camera-outline" size={18} color={colors.primary} />
+                <Text style={styles.photoPickBtnText}>Tomar foto</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.photoPickBtn}
+                onPress={() => handlePickPhoto('gallery')}
+              >
+                <Ionicons name="images-outline" size={18} color={colors.secondary} />
+                <Text style={[styles.photoPickBtnText, { color: colors.secondary }]}>Galería</Text>
+              </TouchableOpacity>
+            </View>
+            {errors.vehiclePhoto ? (
+              <Text style={styles.photoErrorText}>{errors.vehiclePhoto}</Text>
+            ) : null}
+          </View>
+        )}
+
         <Button
           title="CREAR CUENTA"
           onPress={handleRegister}
@@ -356,6 +458,26 @@ function makeStyles(colors: XuveColors) {
     formContainer: { backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xxl, padding: SPACING.lg, borderWidth: 1, borderColor: colors.primary + '20', marginBottom: SPACING.lg },
     errorBanner: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, backgroundColor: colors.error + '15', borderWidth: 1, borderColor: colors.error + '40', borderRadius: BORDER_RADIUS.lg, padding: SPACING.sm + 2, marginBottom: SPACING.md },
     errorBannerText: { flex: 1, fontSize: FONT_SIZE.sm, color: colors.error, fontWeight: '500' },
+    vehicleVerifyBox: {
+      marginTop: SPACING.sm,
+      marginBottom: SPACING.md,
+      padding: SPACING.md,
+      borderRadius: BORDER_RADIUS.xl,
+      backgroundColor: colors.surfaceHighlight,
+      borderWidth: 1,
+      borderColor: colors.primary + '35',
+    },
+    vehicleVerifyHeader: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, marginBottom: 4 },
+    vehicleVerifyTitle: { fontSize: FONT_SIZE.md, fontWeight: '700', color: colors.text },
+    vehicleVerifyHint: { fontSize: FONT_SIZE.xs, color: colors.textSecondary, lineHeight: 17, marginBottom: SPACING.md },
+    photoLabel: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.textSecondary, marginBottom: SPACING.xs },
+    photoPreviewWrap: { position: 'relative', marginBottom: SPACING.sm, borderRadius: BORDER_RADIUS.lg, overflow: 'hidden', borderWidth: 1, borderColor: colors.border },
+    photoPreview: { width: '100%', height: 160, backgroundColor: colors.surface },
+    removePhotoBtn: { position: 'absolute', top: 8, right: 8, backgroundColor: colors.surface, borderRadius: 12 },
+    photoButtonsRow: { flexDirection: 'row', gap: SPACING.sm },
+    photoPickBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 11, borderRadius: BORDER_RADIUS.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+    photoPickBtnText: { fontSize: FONT_SIZE.sm, fontWeight: '600', color: colors.primary },
+    photoErrorText: { fontSize: FONT_SIZE.xs, color: colors.error, marginTop: SPACING.xs },
     registerButton: { marginTop: SPACING.sm },
     footer: { flexDirection: 'row', justifyContent: 'center', gap: SPACING.xs, paddingBottom: SPACING.xl },
     footerText: { fontSize: FONT_SIZE.md, color: colors.textSecondary },
