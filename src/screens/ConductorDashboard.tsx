@@ -7,17 +7,19 @@ import {
   TouchableOpacity,
   RefreshControl,
   Alert,
-  Switch,
   Modal,
   TextInput,
   ActivityIndicator,
   Platform,
+  Animated,
+  Easing,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
+import * as Haptics from 'expo-haptics';
 import { useAuthStore } from '../stores/authStore';
-import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../constants/theme';
+import { SPACING, FONT_SIZE, BORDER_RADIUS, SHADOWS, type XuveColors } from '../constants/theme';
 import { useTheme } from '../context/ThemeContext';
 import { servicesApi } from '../api/services';
 import { SubscriptionBanner } from '../components/SubscriptionBanner';
@@ -60,6 +62,13 @@ interface DriverService {
 
 const POLL_MS = 10000;
 const LOCATION_REFRESH_MS = 30000;
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+
+type StatusToast = {
+  type: 'online' | 'offline' | 'error';
+  title: string;
+  message: string;
+};
 
 export default function ConductorDashboard() {
   const router = useRouter();
@@ -70,7 +79,13 @@ export default function ConductorDashboard() {
   const [isOnline, setIsOnline] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [togglingOnline, setTogglingOnline] = useState(false);
+  const [toggleStage, setToggleStage] = useState<'locating' | 'updating' | null>(null);
+  const [statusToast, setStatusToast] = useState<StatusToast | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+
+  const pulseAnim = useRef(new Animated.Value(0)).current;
+  const toastAnim = useRef(new Animated.Value(0)).current;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [stats, setStats] = useState<DriverStats>({
     today_trips: 0,
@@ -178,29 +193,117 @@ export default function ConductorDashboard() {
     setRefreshing(false);
   };
 
+  const dismissStatusToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    Animated.timing(toastAnim, {
+      toValue: 0,
+      duration: 180,
+      useNativeDriver: USE_NATIVE_DRIVER,
+    }).start(({ finished }) => {
+      if (finished) setStatusToast(null);
+    });
+  }, [toastAnim]);
+
+  const showStatusToast = useCallback(
+    (toast: StatusToast) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setStatusToast(toast);
+      toastAnim.setValue(0);
+      Animated.spring(toastAnim, {
+        toValue: 1,
+        friction: 8,
+        tension: 70,
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }).start();
+      toastTimerRef.current = setTimeout(() => {
+        dismissStatusToast();
+      }, toast.type === 'error' ? 5000 : 3500);
+    },
+    [dismissStatusToast, toastAnim]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOnline) {
+      pulseAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 1200,
+          easing: Easing.out(Easing.ease),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [isOnline, pulseAnim]);
+
   const toggleOnline = async () => {
+    if (togglingOnline) return;
     setTogglingOnline(true);
     try {
       if (!isOnline) {
+        setToggleStage('locating');
         const coords = await getCurrentCoords();
+        setToggleStage('updating');
         await servicesApi.setProviderAvailability(true, coords);
         setIsOnline(true);
-        notify('En línea', '¡Estás conectado y listo para recibir solicitudes!');
+        if (Platform.OS !== 'web') {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        }
+        showStatusToast({
+          type: 'online',
+          title: '¡Ya estás en línea!',
+          message: 'Tu ubicación está activa. Recibirás ofertas de pasajeros cercanos.',
+        });
       } else {
+        setToggleStage('updating');
         await servicesApi.setProviderAvailability(false);
         setIsOnline(false);
+        if (Platform.OS !== 'web') {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        }
+        showStatusToast({
+          type: 'offline',
+          title: 'Te has desconectado',
+          message: 'Pausaste tu disponibilidad. Conéctate cuando quieras volver a conducir.',
+        });
       }
       await Promise.all([fetchDashboardData(), refreshUser()]);
     } catch (error: unknown) {
-      notify(
-        'Error',
-        getSafeErrorMessage(error, 'Error al cambiar disponibilidad', {
+      if (Platform.OS !== 'web') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      }
+      showStatusToast({
+        type: 'error',
+        title: 'No se pudo cambiar tu estado',
+        message: getSafeErrorMessage(error, 'Error al cambiar disponibilidad', {
           400: 'No se pudo actualizar tu disponibilidad.',
           403: 'Tu cuenta no tiene permisos para esta acción.',
           422: 'Revisa tu ubicación e inténtalo de nuevo.',
-        })
-      );
+        }),
+      });
     } finally {
+      setToggleStage(null);
       setTogglingOnline(false);
     }
   };
@@ -341,7 +444,31 @@ export default function ConductorDashboard() {
   const activeStatus = activeRide ? normalizeServiceStatus(activeRide.status) : null;
   const rideToRate = activeStatus === 'finalizado' ? activeRide : !activeRide ? unratedFinalized : null;
 
+  const pulseScale = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 2.2],
+  });
+  const pulseOpacity = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.55, 0],
+  });
+  const toastTranslateY = toastAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-24, 0],
+  });
+
+  const onlineButtonLabel = togglingOnline
+    ? !isOnline
+      ? toggleStage === 'locating'
+        ? 'Obteniendo ubicación...'
+        : 'Conectando...'
+      : 'Desconectando...'
+    : isOnline
+      ? 'DESCONECTARSE'
+      : 'PONERSE EN LÍNEA';
+
   return (
+    <View style={styles.root}>
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.scrollContent}
@@ -362,23 +489,107 @@ export default function ConductorDashboard() {
             </Text>
           </View>
         </View>
-        <View style={styles.onlineToggle}>
+        <View
+          style={[
+            styles.statusPill,
+            isOnline ? styles.statusPillOnline : styles.statusPillOffline,
+          ]}
+        >
+          <View
+            style={[
+              styles.statusPillDot,
+              { backgroundColor: isOnline ? colors.success : colors.textLight },
+            ]}
+          />
           <Text
             style={[
-              styles.onlineLabel,
-              { color: isOnline ? colors.roleDriver : colors.accent },
+              styles.statusPillText,
+              { color: isOnline ? colors.success : colors.textSecondary },
             ]}
           >
-            {isOnline ? 'EN LÍNEA' : 'DESCONECTADO'}
+            {isOnline ? 'EN LÍNEA' : 'OFFLINE'}
           </Text>
-          <Switch
-            value={isOnline}
-            onValueChange={toggleOnline}
-            disabled={togglingOnline}
-            trackColor={{ false: colors.border, true: colors.roleDriver + '50' }}
-            thumbColor={isOnline ? colors.roleDriver : colors.textLight}
-          />
         </View>
+      </View>
+
+      {/* Availability Control Card */}
+      <View
+        style={[
+          styles.availabilityCard,
+          isOnline ? styles.availabilityCardOnline : styles.availabilityCardOffline,
+        ]}
+      >
+        <View style={styles.availabilityTopRow}>
+          <View style={styles.availabilityIconWrap}>
+            {isOnline && (
+              <Animated.View
+                style={[
+                  styles.pulseRing,
+                  {
+                    transform: [{ scale: pulseScale }],
+                    opacity: pulseOpacity,
+                  },
+                ]}
+              />
+            )}
+            <View
+              style={[
+                styles.availabilityIconCircle,
+                isOnline ? styles.availabilityIconCircleOnline : styles.availabilityIconCircleOffline,
+              ]}
+            >
+              <Ionicons
+                name={isOnline ? 'radio' : 'power'}
+                size={22}
+                color={isOnline ? colors.success : colors.textLight}
+              />
+            </View>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.availabilityTitle}>
+              {isOnline ? 'Estás en línea' : 'Estás desconectado'}
+            </Text>
+            <Text style={styles.availabilitySub}>
+              {isOnline
+                ? 'Buscando solicitudes de viaje cerca de tu ubicación'
+                : 'Activa tu disponibilidad para empezar a recibir viajes'}
+            </Text>
+          </View>
+        </View>
+
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={toggleOnline}
+          disabled={togglingOnline}
+          style={[
+            styles.availabilityActionBtn,
+            isOnline ? styles.goOfflineBtn : styles.goOnlineBtn,
+            togglingOnline && styles.availabilityActionBtnBusy,
+          ]}
+          accessibilityRole="button"
+          accessibilityState={{ busy: togglingOnline, disabled: togglingOnline }}
+        >
+          {togglingOnline ? (
+            <ActivityIndicator
+              size="small"
+              color={isOnline ? colors.error : colors.textOnPrimary}
+            />
+          ) : (
+            <Ionicons
+              name="power"
+              size={18}
+              color={isOnline ? colors.error : colors.textOnPrimary}
+            />
+          )}
+          <Text
+            style={[
+              styles.availabilityActionText,
+              isOnline ? styles.goOfflineBtnText : styles.goOnlineBtnText,
+            ]}
+          >
+            {onlineButtonLabel}
+          </Text>
+        </TouchableOpacity>
       </View>
 
       {/* Subscription Banner */}
@@ -741,20 +952,241 @@ export default function ConductorDashboard() {
         </View>
       </Modal>
     </ScrollView>
+
+    {/* Floating Status Alert Toast */}
+    {statusToast && (
+      <Animated.View
+        pointerEvents="box-none"
+        style={[
+          styles.toastContainer,
+          {
+            opacity: toastAnim,
+            transform: [{ translateY: toastTranslateY }],
+          },
+        ]}
+      >
+        <TouchableOpacity
+          activeOpacity={0.92}
+          onPress={dismissStatusToast}
+          style={[
+            styles.toastCard,
+            statusToast.type === 'online'
+              ? styles.toastCardOnline
+              : statusToast.type === 'error'
+                ? styles.toastCardError
+                : styles.toastCardOffline,
+          ]}
+        >
+          <View
+            style={[
+              styles.toastIconBadge,
+              {
+                backgroundColor:
+                  statusToast.type === 'online'
+                    ? colors.success + '20'
+                    : statusToast.type === 'error'
+                      ? colors.error + '20'
+                      : colors.roleDriver + '20',
+              },
+            ]}
+          >
+            <Ionicons
+              name={
+                statusToast.type === 'online'
+                  ? 'checkmark-circle'
+                  : statusToast.type === 'error'
+                    ? 'alert-circle'
+                    : 'moon'
+              }
+              size={22}
+              color={
+                statusToast.type === 'online'
+                  ? colors.success
+                  : statusToast.type === 'error'
+                    ? colors.error
+                    : colors.roleDriver
+              }
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.toastTitle}>{statusToast.title}</Text>
+            <Text style={styles.toastMessage}>{statusToast.message}</Text>
+          </View>
+          <Ionicons name="close" size={18} color={colors.textLight} />
+        </TouchableOpacity>
+      </Animated.View>
+    )}
+    </View>
   );
 }
 
 function makeStyles(colors: XuveColors) {
   return StyleSheet.create({
+    root: { flex: 1, backgroundColor: colors.background },
     container: { flex: 1, backgroundColor: colors.background },
     scrollContent: { padding: SPACING.md, paddingBottom: 100 },
-    statusHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: SPACING.md },
+    statusHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: SPACING.md },
     roleLabel: { fontSize: FONT_SIZE.xs, color: colors.roleDriver, fontWeight: '700', letterSpacing: 2 },
     userName: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
     ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
     ratingText: { fontSize: FONT_SIZE.sm, color: colors.textSecondary },
-    onlineToggle: { alignItems: 'center', gap: SPACING.xs },
-    onlineLabel: { fontSize: FONT_SIZE.xs, fontWeight: '700', letterSpacing: 1 },
+    statusPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: BORDER_RADIUS.full,
+      borderWidth: 1,
+    },
+    statusPillOnline: {
+      backgroundColor: colors.success + '18',
+      borderColor: colors.success + '55',
+    },
+    statusPillOffline: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+    },
+    statusPillDot: { width: 8, height: 8, borderRadius: 4 },
+    statusPillText: { fontSize: FONT_SIZE.xs, fontWeight: '800', letterSpacing: 0.8 },
+    availabilityCard: {
+      borderRadius: BORDER_RADIUS.xxl,
+      padding: SPACING.md,
+      borderWidth: 1.5,
+      marginBottom: SPACING.md,
+      gap: SPACING.md,
+      ...SHADOWS.sm,
+    },
+    availabilityCardOnline: {
+      backgroundColor: colors.surface,
+      borderColor: colors.success + '65',
+    },
+    availabilityCardOffline: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+    },
+    availabilityTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.md,
+    },
+    availabilityIconWrap: {
+      width: 46,
+      height: 46,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    pulseRing: {
+      position: 'absolute',
+      width: 42,
+      height: 42,
+      borderRadius: 21,
+      backgroundColor: colors.success + '35',
+    },
+    availabilityIconCircle: {
+      width: 46,
+      height: 46,
+      borderRadius: 23,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+    },
+    availabilityIconCircleOnline: {
+      backgroundColor: colors.success + '1C',
+      borderColor: colors.success + '55',
+    },
+    availabilityIconCircleOffline: {
+      backgroundColor: colors.surfaceHighlight,
+      borderColor: colors.border,
+    },
+    availabilityTitle: {
+      fontSize: FONT_SIZE.lg,
+      fontWeight: '800',
+      color: colors.text,
+    },
+    availabilitySub: {
+      fontSize: FONT_SIZE.xs + 1,
+      color: colors.textSecondary,
+      marginTop: 2,
+      lineHeight: 17,
+    },
+    availabilityActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: SPACING.sm,
+      borderRadius: BORDER_RADIUS.xl,
+      paddingVertical: 14,
+      minHeight: 50,
+    },
+    goOnlineBtn: {
+      backgroundColor: colors.roleDriver,
+      ...SHADOWS.amber,
+    },
+    goOfflineBtn: {
+      backgroundColor: colors.error + '14',
+      borderWidth: 1.5,
+      borderColor: colors.error + '55',
+    },
+    availabilityActionBtnBusy: {
+      opacity: 0.78,
+    },
+    availabilityActionText: {
+      fontSize: FONT_SIZE.sm,
+      fontWeight: '800',
+      letterSpacing: 0.8,
+    },
+    goOnlineBtnText: {
+      color: colors.textOnPrimary,
+    },
+    goOfflineBtnText: {
+      color: colors.error,
+    },
+    toastContainer: {
+      position: 'absolute',
+      top: SPACING.sm,
+      left: SPACING.md,
+      right: SPACING.md,
+      zIndex: 50,
+    },
+    toastCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm + 2,
+      backgroundColor: colors.surface,
+      borderRadius: BORDER_RADIUS.xl,
+      paddingVertical: SPACING.sm + 4,
+      paddingHorizontal: SPACING.md,
+      borderWidth: 1.5,
+      ...SHADOWS.lg,
+    },
+    toastCardOnline: {
+      borderColor: colors.success + '70',
+    },
+    toastCardOffline: {
+      borderColor: colors.roleDriver + '60',
+    },
+    toastCardError: {
+      borderColor: colors.error + '75',
+    },
+    toastIconBadge: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    toastTitle: {
+      fontSize: FONT_SIZE.sm + 1,
+      fontWeight: '800',
+      color: colors.text,
+    },
+    toastMessage: {
+      fontSize: FONT_SIZE.xs + 1,
+      color: colors.textSecondary,
+      marginTop: 2,
+      lineHeight: 16,
+    },
     statsRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.lg },
     statCard: { flex: 1, backgroundColor: colors.surface, borderRadius: BORDER_RADIUS.xl, padding: SPACING.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', gap: SPACING.xs },
     statValue: { fontSize: FONT_SIZE.xl, fontWeight: 'bold', color: colors.text },
