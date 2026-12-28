@@ -99,8 +99,15 @@ export default function LoginScreen() {
       const response = await GoogleSignin.signIn();
       if (isCancelledResponse(response)) return;
       if (isSuccessResponse(response) && response.data.idToken) {
-        await loginWithGoogle(response.data.idToken);
-        router.replace('/(main)/home');
+        const result = await loginWithGoogle(response.data.idToken);
+        if (result.isNewUser) {
+          router.replace({
+            pathname: '/(auth)/register',
+            params: { mode: 'google' },
+          });
+        } else {
+          router.replace('/(main)/home');
+        }
       } else {
         const msg = 'No se pudo obtener el token de Google. Verifica tu cuenta e inténtalo de nuevo.';
         setFormError(msg);
