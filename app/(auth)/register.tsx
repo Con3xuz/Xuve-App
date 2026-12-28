@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -11,8 +11,15 @@ import {
   Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  GoogleSignin,
+  isCancelledResponse,
+  isErrorWithCode,
+  isSuccessResponse,
+  statusCodes,
+} from '@react-native-google-signin/google-signin';
 import { useAuthStore } from '../../src/stores/authStore';
 import { Button, Input } from '../../src/components/ui';
 import { SPACING, FONT_SIZE, BORDER_RADIUS, type XuveColors } from '../../src/constants/theme';
@@ -27,6 +34,10 @@ import {
   type PickedVehicleImage,
 } from '../../src/utils/vehicleUpload';
 
+const GOOGLE_WEB_CLIENT_ID =
+  process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
+  '722270037090-7l772mg7ppqa9g7u1291onfn3s9n277d.apps.googleusercontent.com';
+
 const ROLES: { id: SelfServiceRole; label: string; icon: string; desc: string }[] = [
   { id: 'cliente', label: 'Cliente', icon: 'person', desc: 'Solicita viajes y servicios' },
   { id: 'conductor', label: 'Conductor', icon: 'car', desc: 'Conduce y genera ingresos' },
@@ -34,10 +45,12 @@ const ROLES: { id: SelfServiceRole; label: string; icon: string; desc: string }[
 
 export default function RegisterScreen() {
   const router = useRouter();
-  const { register, updateUser } = useAuthStore();
+  const params = useLocalSearchParams<{ mode?: string }>();
+  const { register, loginWithGoogle, switchRole, updateUser } = useAuthStore();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
+  const [isGoogleOnboarding, setIsGoogleOnboarding] = useState(params.mode === 'google');
   const [step, setStep] = useState(1); // 1: role + sub_role, 2: form
   const [selectedRole, setSelectedRole] = useState<SelfServiceRole>('cliente');
   const [subRole, setSubRole] = useState<string>('carro_particular');
@@ -49,8 +62,15 @@ export default function RegisterScreen() {
   const [plateNumber, setPlateNumber] = useState('');
   const [vehiclePhoto, setVehiclePhoto] = useState<PickedVehicleImage | null>(null);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') {
+      GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID });
+    }
+  }, []);
 
   const subRoleOptions = useMemo(() => {
     if (selectedRole === 'conductor') return CONDUCTOR_SUB_ROLES;
@@ -173,6 +193,99 @@ export default function RegisterScreen() {
     }
   };
 
+  const handleStep1Continue = () => {
+    setFormError(null);
+    if (isGoogleOnboarding && selectedRole === 'cliente') {
+      router.replace('/(main)/home');
+      return;
+    }
+    setStep(2);
+  };
+
+  const handleGoogleRegister = async () => {
+    if (Platform.OS === 'web') return;
+    setFormError(null);
+    setGoogleLoading(true);
+    try {
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      try {
+        await GoogleSignin.signOut();
+      } catch {
+        // Ignorar si no había sesión en caché
+      }
+      const response = await GoogleSignin.signIn();
+      if (isCancelledResponse(response)) return;
+      if (!isSuccessResponse(response) || !response.data.idToken) {
+        const msg = 'No se pudo obtener el token de Google. Inténtalo nuevamente.';
+        setFormError(msg);
+        Alert.alert('Google Sign-In', msg);
+        return;
+      }
+
+      const effectiveSubRole = selectedRole === 'conductor' ? subRole || 'carro_particular' : undefined;
+      const result = await loginWithGoogle(response.data.idToken, {
+        role: selectedRole,
+        sub_role: effectiveSubRole,
+      });
+
+      if (selectedRole === 'conductor' && !result.user?.vehicle?.is_verified && !result.user?.vehicle?.vehicle_photo_url) {
+        setIsGoogleOnboarding(true);
+        setStep(2);
+        return;
+      }
+
+      if (result.isNewUser && selectedRole === 'cliente') {
+        router.replace('/(main)/home');
+        return;
+      }
+
+      router.replace('/(main)/home');
+    } catch (error: unknown) {
+      if (isErrorWithCode(error)) {
+        if (error.code === statusCodes.SIGN_IN_CANCELLED || error.code === statusCodes.IN_PROGRESS) {
+          return;
+        }
+      }
+      const msg = error instanceof Error ? error.message : 'No se pudo continuar con Google.';
+      setFormError(msg);
+      Alert.alert('Google Sign-In', msg);
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleCompleteGoogleDriver = async () => {
+    setFormError(null);
+    const newErrors: Record<string, string> = {};
+    if (!plateNumber.trim() || plateNumber.trim().length < 4) {
+      newErrors.plateNumber = 'Ingresa la placa de tu vehículo (mín. 4 caracteres)';
+    }
+    if (!vehiclePhoto) {
+      newErrors.vehiclePhoto = 'Sube o toma una foto clara de tu vehículo';
+    }
+    setErrors(newErrors);
+    if (Object.keys(newErrors).length > 0) return;
+
+    setLoading(true);
+    try {
+      const effectiveSubRole = subRole || 'carro_particular';
+      await switchRole('conductor', effectiveSubRole);
+      const updated = await submitDriverVehicleVerification({
+        plateNumber: plateNumber.trim(),
+        vehicleType: effectiveSubRole,
+        image: vehiclePhoto!,
+      });
+      if (updated) updateUser(updated);
+      router.replace('/(main)/home');
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'No se pudo completar el registro de conductor.';
+      setFormError(msg);
+      if (Platform.OS !== 'web') Alert.alert('Error', msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const renderStep1 = () => (
     <View style={styles.stepContainer}>
       <Text style={styles.sectionTitle}>Selecciona tu rol inicial</Text>
@@ -229,10 +342,30 @@ export default function RegisterScreen() {
       )}
 
       <Button
-        title="CONTINUAR"
-        onPress={() => setStep(2)}
+        title={isGoogleOnboarding && selectedRole === 'cliente' ? 'ENTRAR COMO CLIENTE' : 'CONTINUAR'}
+        onPress={handleStep1Continue}
         style={styles.continueButton}
       />
+
+      {!isGoogleOnboarding && Platform.OS !== 'web' && (
+        <>
+          <View style={styles.dividerRow}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>o regístrate rápido</Text>
+            <View style={styles.dividerLine} />
+          </View>
+          <TouchableOpacity
+            style={[styles.googleButton, googleLoading && { opacity: 0.7 }]}
+            onPress={handleGoogleRegister}
+            disabled={googleLoading}
+          >
+            <Text style={styles.googleG}>G</Text>
+            <Text style={styles.googleBtnText}>
+              {googleLoading ? 'Conectando con Google...' : 'Continuar con Google'}
+            </Text>
+          </TouchableOpacity>
+        </>
+      )}
     </View>
   );
 
@@ -265,52 +398,56 @@ export default function RegisterScreen() {
             <Text style={styles.errorBannerText}>{formError}</Text>
           </View>
         )}
-        <Input
-          label="Nombre completo"
-          placeholder="Juan Pérez"
-          value={name}
-          onChangeText={setName}
-          autoCapitalize="words"
-          icon="person-outline"
-          error={errors.name}
-        />
-        <Input
-          label="Correo electrónico"
-          placeholder="tu@email.com"
-          value={email}
-          onChangeText={setEmail}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          icon="mail-outline"
-          error={errors.email}
-        />
-        <Input
-          label="Teléfono (opcional)"
-          placeholder="+58 412 123 4567"
-          value={phone}
-          onChangeText={setPhone}
-          keyboardType="phone-pad"
-          icon="call-outline"
-          error={errors.phone}
-        />
-        <Input
-          label="Contraseña"
-          placeholder="Mín. 8 caracteres (ej. Xuve2026!)"
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          icon="lock-closed-outline"
-          error={errors.password}
-        />
-        <Input
-          label="Confirmar contraseña"
-          placeholder="Repite la contraseña"
-          value={confirmPassword}
-          onChangeText={setConfirmPassword}
-          secureTextEntry
-          icon="lock-closed-outline"
-          error={errors.confirmPassword}
-        />
+        {!isGoogleOnboarding && (
+          <>
+            <Input
+              label="Nombre completo"
+              placeholder="Juan Pérez"
+              value={name}
+              onChangeText={setName}
+              autoCapitalize="words"
+              icon="person-outline"
+              error={errors.name}
+            />
+            <Input
+              label="Correo electrónico"
+              placeholder="tu@email.com"
+              value={email}
+              onChangeText={setEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              icon="mail-outline"
+              error={errors.email}
+            />
+            <Input
+              label="Teléfono (opcional)"
+              placeholder="+58 412 123 4567"
+              value={phone}
+              onChangeText={setPhone}
+              keyboardType="phone-pad"
+              icon="call-outline"
+              error={errors.phone}
+            />
+            <Input
+              label="Contraseña"
+              placeholder="Mín. 8 caracteres (ej. Xuve2026!)"
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              icon="lock-closed-outline"
+              error={errors.password}
+            />
+            <Input
+              label="Confirmar contraseña"
+              placeholder="Repite la contraseña"
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              secureTextEntry
+              icon="lock-closed-outline"
+              error={errors.confirmPassword}
+            />
+          </>
+        )}
 
         {selectedRole === 'conductor' && (
           <View style={styles.vehicleVerifyBox}>
@@ -368,8 +505,8 @@ export default function RegisterScreen() {
         )}
 
         <Button
-          title="CREAR CUENTA"
-          onPress={handleRegister}
+          title={isGoogleOnboarding ? 'COMPLETAR REGISTRO' : 'CREAR CUENTA'}
+          onPress={isGoogleOnboarding ? handleCompleteGoogleDriver : handleRegister}
           loading={loading}
           style={styles.registerButton}
         />
@@ -451,6 +588,12 @@ function makeStyles(colors: XuveColors) {
     subRoleText: { fontSize: FONT_SIZE.sm, color: colors.textSecondary, fontWeight: '500' },
     subRoleTextActive: { color: colors.primary, fontWeight: '700' },
     continueButton: { marginTop: SPACING.sm },
+    dividerRow: { flexDirection: 'row', alignItems: 'center', marginVertical: SPACING.md, gap: SPACING.sm },
+    dividerLine: { flex: 1, height: 1, backgroundColor: colors.border },
+    dividerText: { fontSize: FONT_SIZE.xs, color: colors.textSecondary },
+    googleButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, backgroundColor: '#fff', borderRadius: BORDER_RADIUS.lg, paddingVertical: 12, borderWidth: 1, borderColor: colors.border },
+    googleG: { fontSize: 18, fontWeight: '800', color: '#4285F4' },
+    googleBtnText: { fontSize: FONT_SIZE.md, fontWeight: '600', color: '#1f2937' },
     backToStep: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.md },
     backText: { fontSize: FONT_SIZE.md, color: colors.textSecondary },
     selectedRoleBadge: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, alignSelf: 'flex-start', paddingHorizontal: SPACING.md, paddingVertical: SPACING.xs + 2, borderRadius: BORDER_RADIUS.full, backgroundColor: colors.primary + '15', borderWidth: 1, borderColor: colors.primary + '30', marginBottom: SPACING.md },

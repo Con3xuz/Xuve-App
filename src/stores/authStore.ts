@@ -40,7 +40,10 @@ interface AuthState {
 
   // Actions
   login: (email: string, password: string) => Promise<void>;
-  loginWithGoogle: (idToken: string) => Promise<void>;
+  loginWithGoogle: (
+    idToken: string,
+    options?: { role?: SelfServiceRole; sub_role?: string }
+  ) => Promise<{ isNewUser: boolean; user: User }>;
   register: (data: RegisterInput) => Promise<RegisterResult>;
   verifyEmail: (email: string, code: string) => Promise<{ message: string; verified: boolean }>;
   resendVerification: (email: string) => Promise<{ message: string }>;
@@ -92,10 +95,16 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
-  loginWithGoogle: async (idToken: string) => {
+  loginWithGoogle: async (
+    idToken: string,
+    options?: { role?: SelfServiceRole; sub_role?: string }
+  ) => {
     try {
-      const response = await api.post(API_ROUTES.auth.googleSession, { session_id: idToken });
-      const { user, token, refresh_token } = response.data;
+      const payload: Record<string, string> = { session_id: idToken };
+      if (options?.role) payload.role = options.role;
+      if (options?.sub_role) payload.sub_role = options.sub_role;
+      const response = await api.post(API_ROUTES.auth.googleSession, payload);
+      const { user, token, refresh_token, is_new_user } = response.data;
       await setSessionTokens(token, refresh_token);
       useSubscriptionStore.getState().setExpiredAlert(null);
       set({
@@ -105,6 +114,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         isAuthenticated: true,
         isLoading: false,
       });
+      return { isNewUser: Boolean(is_new_user), user: user as User };
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión con Google', {
