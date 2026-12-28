@@ -46,11 +46,21 @@ const ROLES: { id: SelfServiceRole; label: string; icon: string; desc: string }[
 export default function RegisterScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ mode?: string }>();
-  const { register, loginWithGoogle, switchRole, updateUser } = useAuthStore();
+  const {
+    register,
+    loginWithGoogle,
+    switchRole,
+    updateUser,
+    completeOnboarding,
+    pendingOnboarding,
+    logout,
+  } = useAuthStore();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
-  const [isGoogleOnboarding, setIsGoogleOnboarding] = useState(params.mode === 'google');
+  const [isGoogleOnboarding, setIsGoogleOnboarding] = useState(
+    params.mode === 'google' || pendingOnboarding
+  );
   const [step, setStep] = useState(1); // 1: role + sub_role, 2: form
   const [selectedRole, setSelectedRole] = useState<SelfServiceRole>('cliente');
   const [subRole, setSubRole] = useState<string>('carro_particular');
@@ -71,6 +81,12 @@ export default function RegisterScreen() {
       GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID });
     }
   }, []);
+
+  useEffect(() => {
+    if (params.mode === 'google' || pendingOnboarding) {
+      setIsGoogleOnboarding(true);
+    }
+  }, [params.mode, pendingOnboarding]);
 
   const subRoleOptions = useMemo(() => {
     if (selectedRole === 'conductor') return CONDUCTOR_SUB_ROLES;
@@ -196,6 +212,7 @@ export default function RegisterScreen() {
   const handleStep1Continue = () => {
     setFormError(null);
     if (isGoogleOnboarding && selectedRole === 'cliente') {
+      completeOnboarding();
       router.replace('/(main)/home');
       return;
     }
@@ -234,11 +251,7 @@ export default function RegisterScreen() {
         return;
       }
 
-      if (result.isNewUser && selectedRole === 'cliente') {
-        router.replace('/(main)/home');
-        return;
-      }
-
+      completeOnboarding();
       router.replace('/(main)/home');
     } catch (error: unknown) {
       if (isErrorWithCode(error)) {
@@ -276,6 +289,7 @@ export default function RegisterScreen() {
         image: vehiclePhoto!,
       });
       if (updated) updateUser(updated);
+      completeOnboarding();
       router.replace('/(main)/home');
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'No se pudo completar el registro de conductor.';
@@ -526,9 +540,21 @@ export default function RegisterScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={async () => {
+              if (isGoogleOnboarding) {
+                await logout();
+                router.replace('/(auth)/login');
+              } else {
+                router.back();
+              }
+            }}
+          >
             <Ionicons name="arrow-back" size={24} color={colors.textSecondary} />
-            <Text style={styles.backButtonText}>Volver</Text>
+            <Text style={styles.backButtonText}>
+              {isGoogleOnboarding ? 'Usar otra cuenta' : 'Volver'}
+            </Text>
           </TouchableOpacity>
 
           <View style={styles.header}>

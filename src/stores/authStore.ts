@@ -37,6 +37,7 @@ interface AuthState {
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
+  pendingOnboarding: boolean;
 
   // Actions
   login: (email: string, password: string) => Promise<void>;
@@ -44,6 +45,7 @@ interface AuthState {
     idToken: string,
     options?: { role?: SelfServiceRole; sub_role?: string }
   ) => Promise<{ isNewUser: boolean; user: User }>;
+  completeOnboarding: () => void;
   register: (data: RegisterInput) => Promise<RegisterResult>;
   verifyEmail: (email: string, code: string) => Promise<{ message: string; verified: boolean }>;
   resendVerification: (email: string) => Promise<{ message: string }>;
@@ -70,6 +72,11 @@ export const useAuthStore = create<AuthState>((set) => ({
   token: null,
   isLoading: true,
   isAuthenticated: false,
+  pendingOnboarding: false,
+
+  completeOnboarding: () => {
+    set({ pendingOnboarding: false });
+  },
 
   login: async (email: string, password: string) => {
     try {
@@ -107,14 +114,22 @@ export const useAuthStore = create<AuthState>((set) => ({
       const { user, token, refresh_token, is_new_user } = response.data;
       await setSessionTokens(token, refresh_token);
       useSubscriptionStore.getState().setExpiredAlert(null);
+      const isNewUser = Boolean(is_new_user);
+      const needsDriverVehicle =
+        options?.role === 'conductor' &&
+        !user?.vehicle?.is_verified &&
+        !user?.vehicle?.vehicle_photo_url;
+      const shouldOnboard =
+        (isNewUser && !options?.role) || needsDriverVehicle;
       set({
         user,
         roles: extractRoles(user),
         token,
         isAuthenticated: true,
         isLoading: false,
+        pendingOnboarding: shouldOnboard,
       });
-      return { isNewUser: Boolean(is_new_user), user: user as User };
+      return { isNewUser, user: user as User };
     } catch (error: unknown) {
       throw new Error(
         getSafeErrorMessage(error, 'Error al iniciar sesión con Google', {
@@ -309,6 +324,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       token: null,
       isAuthenticated: false,
       isLoading: false,
+      pendingOnboarding: false,
     });
   },
 
