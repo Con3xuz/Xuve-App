@@ -7,7 +7,7 @@ import { queryClient } from '../src/lib/queryClient';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
 
 function useProtectedRoute() {
-  const { isAuthenticated, isLoading } = useAuthStore();
+  const { isAuthenticated, isLoading, pendingOnboarding } = useAuthStore();
   const segments = useSegments();
   const router = useRouter();
 
@@ -15,16 +15,25 @@ function useProtectedRoute() {
     if (isLoading) return;
 
     const rootSegment = segments[0];
+    const secondSegment = segments[1];
     const inAuthGroup = rootSegment === '(auth)';
+    const onRegisterScreen = inAuthGroup && secondSegment === 'register';
     const inProtectedGroup =
       rootSegment === '(main)' || rootSegment === 'chat' || rootSegment === 'service';
 
     if (!isAuthenticated && inProtectedGroup) {
       router.replace('/(auth)/login');
+    } else if (isAuthenticated && pendingOnboarding) {
+      if (!onRegisterScreen) {
+        router.replace({
+          pathname: '/(auth)/register',
+          params: { mode: 'google' },
+        });
+      }
     } else if (isAuthenticated && inAuthGroup) {
       router.replace('/(main)/home');
     }
-  }, [isAuthenticated, isLoading, segments, router]);
+  }, [isAuthenticated, isLoading, pendingOnboarding, segments, router]);
 }
 
 function RootLayoutNav() {
